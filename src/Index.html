@@ -448,7 +448,7 @@
     var maximo = Math.max.apply(null, filas.map(function (r) { return Math.max(r.entro, r.gasto); }));
     if (!(maximo > 0)) return null;
 
-    var W = 340, H = 180, izq = 46, arriba = 8, piso = 152;
+    var W = 340, H = 180, izq = 54, arriba = 8, piso = 152;
     var eje = escala(maximo);
     var y = function (v) { return piso - Math.max(0, v) / eje.tope * (piso - arriba); };
     var ancho = (W - izq) / 6, barra = 16;
