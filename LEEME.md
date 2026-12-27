@@ -7,6 +7,8 @@ Corre en Google Apps Script, dentro de la cuenta de Google de su dueño. Los
 movimientos se guardan en una planilla privada de esa misma cuenta. No usa
 ningún otro servidor.
 
+Para instalarla, seguí [INSTALAR.md](INSTALAR.md).
+
 ## Qué hay
 
 | Lugar | Para qué |
