@@ -1,0 +1,929 @@
+/**
+ * Orbe: app personal de gastos.
+ *
+ * Corre en la cuenta de Google de su dueño. Pide a Mercado Pago el informe de
+ * movimientos ("release_report"), guarda cada movimiento en una planilla
+ * privada y muestra los números en una página pensada para el celular.
+ *
+ * Las funciones que terminan en "_" son internas. Las que empiezan con "api"
+ * son las que llama la página.
+ */
+
+const API_MP = 'https://api.mercadopago.com';
+const INFORME = '/v1/account/release_report';
+const ICONO = 'https://raw.githubusercontent.com/DIOSITO1Q/Orbe/801655daa39287823c9add28ef1aa7f91beb8307/icono.png';
+const NOMBRE_PLANILLA = 'Orbe - Mis movimientos';
+const MINUTO = 60 * 1000;
+const HORA = 60 * MINUTO;
+const DIA = 24 * HORA;
+// Argentina usa UTC-3 todo el año.
+const DESFASE_AR = -3 * HORA;
+
+const MESES_DE_HISTORIA = 12;
+const DIAS_DE_REPASO = 5;
+const HORAS_ENTRE_ACTUALIZACIONES = 3;
+const MAX_INTENTOS = 3;
+const LOTE_DETALLES = 20;
+
+const COLUMNAS = ['id', 'fecha', 'origen', 'moneda', 'monto', 'tipo', 'ref',
+  'detalle', 'contraparte', 'operacion', 'detallado', 'categoria', 'nota'];
+const COLUMNAS_REGLAS = ['nombre', 'categoria'];
+
+// Lo mínimo para que las cuentas den bien, y lo que suma información.
+const CAMPOS_BASICOS = ['DATE', 'SOURCE_ID', 'RECORD_TYPE', 'DESCRIPTION',
+  'NET_CREDIT_AMOUNT', 'NET_DEBIT_AMOUNT'];
+const CAMPOS_EXTRA = ['PAYMENT_METHOD', 'PAYER_NAME', 'STORE_NAME', 'BALANCE_AMOUNT',
+  'PAYOUT_BANK_ACCOUNT_NUMBER', 'CURRENCY'];
+
+const ENTRE_CUENTAS = 'Entre mis cuentas';
+const CATEGORIAS = {
+  gasto: ['Supermercado', 'Comida y salidas', 'Transporte', 'Servicios y casa', 'Suscripciones',
+    'Compras', 'Salud', 'Transferencias', 'Impuestos y comisiones', 'Préstamos y cuotas', 'Otros gastos'],
+  ingreso: ['Sueldo', 'Ventas y cobros', 'Transferencias recibidas', 'Rendimientos', 'Otros ingresos'],
+  interno: [ENTRE_CUENTAS],
+};
+
+// Palabras que delatan el rubro de un gasto. Se comparan sin acentos y en minúscula.
+const PALABRAS = [
+  ['Suscripciones', /netflix|spotify|youtube|disney|hbo|\bmax\b|prime video|amazon prime|icloud|apple\.com|google one|google play|playstation|xbox|steam|crunchyroll|paramount|chatgpt|openai|claude|anthropic|canva/],
+  ['Transporte', /\buber\b(?! ?eats)|cabify|\bdidi\b|\bsube\b|\bypf\b|\bshell\b|\baxion\b|\bpuma energy\b|peaje|autopista|estacionamiento|\btaxi\b|remis|aerolineas|flybondi|jetsmart|combustible/],
+  ['Supermercado', /supermercado|\bsuper\b|\bcoto\b|carrefour|\bjumbo\b|\bdisco\b|changomas|\bvea\b|dia tienda|tiendas? dia|la anonima|makro|\bmaxiconsumo\b|almacen|verduleria|carniceria|\bchino\b|autoservicio|despensa|panaderia/],
+  ['Comida y salidas', /pedidos ?ya|rappi|uber ?eats|mc ?donald|burger|mostaza|\bkfc\b|starbucks|\bcafe\b|cafeteria|restaurant|resto\b|parrilla|pizza|heladeria|\bbar\b|cerveceria|empanada|sushi|\bcine\b|cinemark|hoyts|showcase|ticketek|entrada|teatro/],
+  ['Salud', /farmacia|farmacity|\bosde\b|swiss medical|galeno|medife|hospital|clinica|sanatorio|laboratorio|odontolog|dentista|optica|psicolog/],
+  ['Servicios y casa', /edenor|edesur|metrogas|naturgy|\baysa\b|telecom|personal flow|\bpersonal\b|movistar|\bclaro\b|telecentro|fibertel|internet|expensas|alquiler|recarga|\bluz\b|\bgas\b|camuzzi|\bepec\b|ferreteria|\beasy\b|sodimac/],
+  ['Impuestos y comisiones', /\bafip\b|\barca\b|\barba\b|\bagip\b|impuesto|monotributo|patente|\babl\b|\brentas\b|comision/],
+  ['Compras', /mercado ?libre|mercadolibre|\bzara\b|indumentaria|\bropa\b|zapat|fravega|garbarino|musimundo|tiendamia|shein|temu|aliexpress|amazon|libreria|kiosco/],
+];
+
+const NOMBRES_TIPO = {
+  payment: { ingreso: 'Dinero recibido', gasto: 'Pago' },
+  payout: { ingreso: 'Transferencia devuelta', gasto: 'Transferencia enviada' },
+  refund: { ingreso: 'Devolución que hiciste', gasto: 'Devolución de una compra' },
+  asset_management_gain: { ingreso: 'Rendimiento de tu dinero' },
+  asset_management_loss: { gasto: 'Baja de tu dinero invertido' },
+  credit_payment: { gasto: 'Cuota de préstamo' },
+  digitalchange_transaction: { ingreso: 'Vuelto digital', gasto: 'Vuelto digital' },
+};
+
+/* ------------------------------------------------------------------ Página */
+
+function doGet() {
+  const pagina = typeof PAGINA_HTML === 'string'
+    ? HtmlService.createHtmlOutput(PAGINA_HTML)
+    : HtmlService.createHtmlOutputFromFile('Index');
+  return pagina
+    .setTitle('Orbe')
+    .setFaviconUrl(ICONO)
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .addMetaTag('mobile-web-app-capable', 'yes')
+    .addMetaTag('apple-mobile-web-app-capable', 'yes');
+}
+
+/** Todo lo que la página necesita para dibujarse. Va como texto JSON. */
+function apiDatos() {
+  return responder_(() => {
+    const reglas = leerReglas_();
+    return {
+      ahora: isoLocal_(Date.now()),
+      movimientos: leerMovimientos_().map(m => paraMostrar_(m, reglas)),
+      categorias: CATEGORIAS,
+      estado: estadoPublico_(leerEstado_()),
+    };
+  });
+}
+
+/* ------------------------------------------------- Conexión con Mercado Pago */
+
+function apiGuardarClave(clave) {
+  return responder_(() => {
+    const limpia = String(clave || '').replace(/\s+/g, '');
+    if (!limpia) throw aviso_('Pegá la clave antes de guardar.');
+    if (/^TEST-/.test(limpia)) {
+      throw aviso_('Esa es la clave de prueba. Necesito el Access Token de producción, que empieza con APP_USR.');
+    }
+    if (/^APP_USR-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(limpia)) {
+      throw aviso_('Esa es la Public Key. La que necesito está al lado y se llama Access Token.');
+    }
+    if (!/^APP_USR-[\w-]{20,}$/.test(limpia)) {
+      throw aviso_('Eso no parece un Access Token. Es un texto largo que empieza con APP_USR.');
+    }
+
+    const cuenta = pedirMP_('get', '/users/me', null, limpia);
+    if (cuenta.codigo === 401 || cuenta.codigo === 403) {
+      throw aviso_('Mercado Pago no reconoció esa clave. Copiala de nuevo y probá otra vez.');
+    }
+    const datos = cuenta.json || {};
+    if ((datos.tags || []).indexOf('test_user') >= 0) {
+      throw aviso_('Esa clave es de una cuenta de prueba. Entrá con tu cuenta de Mercado Pago y copiá la de producción.');
+    }
+
+    return conCandado_(() => {
+      const columnas = prepararInforme_(limpia);
+      const estado = leerEstado_();
+      propiedades_().setProperty('MP_CLAVE', limpia);
+      estado.claveMala = false;
+      estado.error = '';
+      estado.cuenta = datos.nickname || datos.first_name || '';
+      estado.columnas = columnas;
+      estado.tarea = null;
+      estado.cola = [];
+      encolarNuevos_(estado, Date.now());
+      retomarHuecos_(estado);
+      planilla_();
+      programarActualizacion_();
+      paso_(estado);
+      guardarEstado_(estado);
+      return estadoPublico_(estado);
+    });
+  });
+}
+
+/** Olvida la clave y frena las actualizaciones. Los movimientos quedan. */
+function apiDesconectar() {
+  return responder_(() => conCandado_(() => {
+    propiedades_().deleteProperty('MP_CLAVE');
+    borrarProgramacion_();
+    const estado = leerEstado_();
+    // Los meses de historia que faltaban quedan anotados para cuando vuelva a conectar.
+    const faltaban = estado.cola.concat(estado.tarea || []).filter(v => !v.reciente);
+    estado.huecos = estado.huecos.concat(faltaban.map(v => ({ desde: v.desde, hasta: v.hasta })));
+    estado.tarea = null;
+    estado.cola = [];
+    estado.error = '';
+    estado.claveMala = false;
+    estado.cuenta = '';
+    guardarEstado_(estado);
+    return estadoPublico_(estado);
+  }));
+}
+
+/** Pide movimientos nuevos. También reintenta los meses que hayan fallado. */
+function apiActualizar() {
+  return responder_(() => conCandado_(() => {
+    const estado = leerEstado_();
+    if (!clave_()) throw aviso_('Primero conectá Mercado Pago.');
+    estado.claveMala = false;
+    if (!trabajando_(estado)) encolarNuevos_(estado, Date.now());
+    retomarHuecos_(estado);
+    paso_(estado);
+    guardarEstado_(estado);
+    return estadoPublico_(estado);
+  }));
+}
+
+/** La página la llama cada pocos segundos mientras hay algo en camino. */
+function apiAvanzar() {
+  return responder_(() => {
+    const candado = LockService.getScriptLock();
+    if (!candado.tryLock(500)) return estadoPublico_(leerEstado_());
+    try {
+      const estado = leerEstado_();
+      if (clave_() && trabajando_(estado)) {
+        paso_(estado);
+        guardarEstado_(estado);
+      }
+      return estadoPublico_(estado);
+    } finally {
+      candado.releaseLock();
+    }
+  });
+}
+
+/** La ejecuta Google una vez por hora, aunque la app y la PC estén cerradas. */
+function actualizacionAutomatica() {
+  const limite = Date.now() + 2 * MINUTO;
+  const candado = LockService.getScriptLock();
+  if (!candado.tryLock(1000)) return;
+  try {
+    const estado = leerEstado_();
+    if (!clave_() || estado.claveMala) return;
+    if (!trabajando_(estado)) {
+      if (Date.now() - (estado.ultimaOk || 0) < HORAS_ENTRE_ACTUALIZACIONES * HORA) return;
+      encolarNuevos_(estado, Date.now());
+    }
+    while (trabajando_(estado)) {
+      const avanzo = paso_(estado);
+      guardarEstado_(estado);
+      if (estado.error || Date.now() > limite) break;
+      if (!avanzo) Utilities.sleep(10 * 1000);
+    }
+  } finally {
+    candado.releaseLock();
+  }
+}
+
+function programarActualizacion_() {
+  borrarProgramacion_();
+  ScriptApp.newTrigger('actualizacionAutomatica').timeBased().everyHours(1).create();
+}
+
+function borrarProgramacion_() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'actualizacionAutomatica')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+}
+
+/* --------------------------------------------------- Pedido de los informes */
+
+/** El mes en curso primero, para ver algo enseguida, y después hacia atrás. */
+function ventanasIniciales_(ahora) {
+  const local = new Date(ahora + DESFASE_AR);
+  const inicioDeMes = n => Date.UTC(local.getUTCFullYear(), local.getUTCMonth() - n, 1) - DESFASE_AR;
+  const ventanas = [{ desde: inicioDeMes(0), hasta: ahora, reciente: true }];
+  for (let n = 1; n < MESES_DE_HISTORIA; n++) {
+    ventanas.push({ desde: inicioDeMes(n), hasta: inicioDeMes(n - 1) });
+  }
+  return ventanas;
+}
+
+/** Desde unos días antes de lo último que ya tengo, en tramos de hasta 31 días. */
+function encolarNuevos_(estado, ahora) {
+  if (!estado.hasta) {
+    estado.cola = ventanasIniciales_(ahora);
+    estado.huecos = [];
+  } else {
+    let desde = estado.hasta - DIAS_DE_REPASO * DIA;
+    while (desde < ahora) {
+      const hasta = Math.min(desde + 31 * DIA, ahora);
+      estado.cola.push({ desde: desde, hasta: hasta, reciente: true });
+      desde = hasta;
+    }
+  }
+  estado.total = estado.cola.length;
+}
+
+function retomarHuecos_(estado) {
+  estado.cola = estado.cola.concat(estado.huecos);
+  estado.total += estado.huecos.length;
+  estado.huecos = [];
+}
+
+function trabajando_(estado) {
+  return !estado.claveMala && Boolean(estado.tarea || estado.cola.length || estado.sinDetalle > 0);
+}
+
+/**
+ * Da un paso: baja el informe que esté listo, pide el siguiente y completa
+ * nombres. Devuelve true si algo cambió. Los errores quedan en estado.error.
+ */
+function paso_(estado) {
+  estado.error = '';
+  let avanzo = false;
+  try {
+    if (estado.tarea) avanzo = revisarTarea_(estado);
+    if (!estado.tarea && estado.cola.length) {
+      pedirInforme_(estado);
+      avanzo = true;
+    }
+    if (estado.sinDetalle > 0) {
+      completarDetalles_(estado);
+      avanzo = true;
+    }
+  } catch (e) {
+    if (e.claveMala) estado.claveMala = true;
+    estado.error = e.esAviso ? e.message : 'Algo falló al actualizar. Se vuelve a intentar solo en un rato.';
+    if (!e.esAviso) console.error(e.stack || e);
+  }
+  return avanzo;
+}
+
+function pedirInforme_(estado) {
+  const ventana = estado.cola[0];
+  const pedido = { begin_date: isoUTC_(ventana.desde), end_date: isoUTC_(ventana.hasta) };
+  let r = pedirMP_('post', INFORME, pedido);
+  if (r.codigo === 400 || r.codigo === 404) {
+    // Puede faltar la configuración del informe: la rehago y pruebo una vez más.
+    estado.columnas = prepararInforme_(clave_());
+    r = pedirMP_('post', INFORME, pedido);
+  }
+  if ([400, 404, 422].indexOf(r.codigo) >= 0 && !ventana.reciente) {
+    // Un mes viejo que no se puede pedir no tiene que frenar a los demás.
+    estado.huecos.push(estado.cola.shift());
+    return;
+  }
+  revisarRespuesta_(r, 'pedir los movimientos');
+  if (r.codigo === 203 || !r.json || !r.json.id) {
+    throw aviso_('Mercado Pago no tomó el pedido. Se vuelve a intentar solo.');
+  }
+  estado.cola.shift();
+  estado.tarea = Object.assign({}, ventana, { id: r.json.id, pedida: Date.now() });
+}
+
+function revisarTarea_(estado) {
+  const tarea = estado.tarea;
+  if (Date.now() - tarea.pedida > 3 * HORA) {
+    reintentar_(estado, tarea);
+    return true;
+  }
+  const r = pedirMP_('get', INFORME + '/task/' + tarea.id);
+  if (r.codigo !== 404) revisarRespuesta_(r, 'consultar el informe');
+  let info = r.codigo === 404 ? null : r.json;
+  if (!info || (info.status === 'processed' && !info.file_name)) info = buscarEnLista_(tarea) || info;
+
+  if (info && info.status === 'processed' && info.file_name) {
+    const archivo = pedirMP_('get', INFORME + '/' + encodeURIComponent(info.file_name));
+    revisarRespuesta_(archivo, 'bajar el informe');
+    let informe;
+    try {
+      informe = leerInforme_(archivo.texto, estado.columnas);
+    } catch (e) {
+      abandonar_(estado, tarea);
+      throw e;
+    }
+    estado.sinDetalle += agregarMovimientos_(informe.movimientos);
+    if (tarea.reciente) {
+      estado.hasta = Math.max(estado.hasta || 0, tarea.hasta);
+      if (informe.saldo !== null) {
+        estado.saldo = informe.saldo;
+        estado.saldoFecha = isoLocal_(tarea.hasta);
+      }
+    }
+    estado.ultimaOk = Date.now();
+    estado.tarea = null;
+    return true;
+  }
+
+  if (info && (info.status === 'failed' || info.status === 'deleted')) {
+    reintentar_(estado, tarea);
+    return true;
+  }
+  return false;
+}
+
+function reintentar_(estado, tarea) {
+  const intentos = (tarea.intentos || 1) + 1;
+  estado.tarea = null;
+  if (intentos <= MAX_INTENTOS) {
+    estado.cola.unshift({ desde: tarea.desde, hasta: tarea.hasta, reciente: tarea.reciente, intentos: intentos });
+    return;
+  }
+  abandonar_(estado, tarea);
+  if (tarea.reciente) {
+    throw aviso_('Mercado Pago no pudo armar el informe. Se vuelve a intentar solo más tarde.');
+  }
+}
+
+/** Deja de insistir con una ventana, sin perder registro de lo que falta. */
+function abandonar_(estado, tarea) {
+  estado.tarea = null;
+  if (tarea.reciente) {
+    // Lo que sigue se vuelve a pedir desde el mismo punto, así no queda un salto.
+    estado.cola = estado.cola.filter(v => !v.reciente);
+  } else {
+    estado.huecos.push({ desde: tarea.desde, hasta: tarea.hasta });
+  }
+}
+
+function buscarEnLista_(tarea) {
+  const r = pedirMP_('get', INFORME + '/list');
+  if (r.codigo !== 200 || !Array.isArray(r.json)) return null;
+  return r.json.filter(i => String(i.id) === String(tarea.id))[0] || null;
+}
+
+/**
+ * Deja el informe configurado con las columnas que uso. Si ya había una
+ * configuración, le sumo lo que falta y no toco el resto.
+ * Devuelve el orden de columnas que va a traer el archivo.
+ */
+function prepararInforme_(clave) {
+  const actual = pedirMP_('get', INFORME + '/config', null, clave);
+  if (actual.codigo === 401 || actual.codigo === 403) revisarRespuesta_(actual, 'configurar el informe');
+
+  if (actual.codigo === 200 && actual.json && Array.isArray(actual.json.columns)) {
+    const tiene = actual.json.columns.map(c => c.key);
+    const faltan = lista => lista.filter(c => tiene.indexOf(c) < 0);
+    if (!faltan(CAMPOS_BASICOS.concat(CAMPOS_EXTRA)).length) return tiene;
+    for (const lista of [CAMPOS_BASICOS.concat(CAMPOS_EXTRA), CAMPOS_BASICOS]) {
+      const columnas = tiene.concat(faltan(lista));
+      const cuerpo = Object.assign({}, actual.json, { columns: columnas.map(k => ({ key: k })) });
+      delete cuerpo.scheduled;
+      const r = pedirMP_('put', INFORME + '/config', cuerpo, clave);
+      if (r.codigo >= 200 && r.codigo < 300) return columnas;
+    }
+    if (!faltan(CAMPOS_BASICOS).length) return tiene;
+    throw aviso_('Mercado Pago no me dejó configurar el informe de movimientos.');
+  }
+
+  let r;
+  for (const columnas of [CAMPOS_BASICOS.concat(CAMPOS_EXTRA), CAMPOS_BASICOS]) {
+    r = pedirMP_('post', INFORME + '/config', {
+      columns: columnas.map(k => ({ key: k })),
+      file_name_prefix: 'orbe',
+      frequency: { hour: 0, value: 1, type: 'monthly' },
+      separator: ';',
+      display_timezone: 'GMT-03',
+      report_translation: 'en',
+      include_withdrawal_at_end: false,
+      check_available_balance: false,
+      compensate_detail: false,
+      execute_after_withdrawal: false,
+      scheduled: false,
+    }, clave);
+    if (r.codigo >= 200 && r.codigo < 300) return columnas;
+    if (r.codigo !== 400) break;
+  }
+  revisarRespuesta_(r, 'configurar el informe');
+  throw aviso_('Mercado Pago no me dejó configurar el informe de movimientos.');
+}
+
+function pedirMP_(metodo, camino, cuerpo, clave) {
+  const opciones = {
+    method: metodo,
+    headers: { Authorization: 'Bearer ' + (clave || clave_()) },
+    muteHttpExceptions: true,
+  };
+  if (cuerpo) {
+    opciones.contentType = 'application/json';
+    opciones.payload = JSON.stringify(cuerpo);
+  }
+  let r;
+  try {
+    r = UrlFetchApp.fetch(API_MP + camino, opciones);
+  } catch (e) {
+    throw aviso_('No pude comunicarme con Mercado Pago. Se vuelve a intentar solo.');
+  }
+  const texto = r.getContentText('UTF-8');
+  return { codigo: r.getResponseCode(), texto: texto, json: comoJson_(texto) };
+}
+
+function revisarRespuesta_(r, accion) {
+  if (r.codigo >= 200 && r.codigo < 300) return;
+  if (r.codigo === 401 || r.codigo === 403) {
+    const e = aviso_('Mercado Pago rechazó la clave. Puede haber vencido: cargá una nueva en Ajustes.');
+    e.claveMala = true;
+    throw e;
+  }
+  if (r.codigo === 429 || r.codigo >= 500) {
+    throw aviso_('Mercado Pago está ocupado. Se vuelve a intentar solo.');
+  }
+  throw aviso_('Mercado Pago no me dejó ' + accion + ' (código ' + r.codigo + ').');
+}
+
+/* ------------------------------------------------------ Lectura del informe */
+
+/** Convierte el archivo del informe en movimientos y saldo. */
+function leerInforme_(texto, columnas) {
+  if (/^PK\u0003\u0004/.test(texto)) {
+    throw aviso_('El informe vino como Excel. En Mercado Pago, cambiá el formato del informe a CSV.');
+  }
+  const filas = leerCsv_(texto);
+  if (!filas.length) return { movimientos: [], saldo: null };
+  const lugar = ubicarColumnas_(filas[0], columnas || []);
+
+  const vistos = {};
+  const movimientos = [];
+  let inicial = null;
+  let suma = 0;
+  let ultimo = null;
+
+  filas.slice(1).forEach(fila => {
+    const v = campo => (lugar[campo] === undefined ? '' : String(fila[lugar[campo]] || '').trim());
+    const registro = v('RECORD_TYPE').toLowerCase();
+    const tipo = v('DESCRIPTION').toLowerCase();
+    const entro = numero_(v('NET_CREDIT_AMOUNT'));
+    const salio = numero_(v('NET_DEBIT_AMOUNT'));
+    const monto = redondear_(Math.abs(entro) - Math.abs(salio));
+
+    if (registro === 'initial_available_balance') { inicial = redondear_(entro - Math.abs(salio)); return; }
+    // Son renglones de saldo o totales, no movimientos.
+    if (/^(total|subtotal|available_balance)/.test(registro) || /^(pre|pos)_/.test(tipo)) return;
+    const cuando = fechaMs_(v('DATE'));
+    if (!monto || cuando === null || (!tipo && !v('SOURCE_ID'))) return;
+
+    suma += monto;
+    const saldo = v('BALANCE_AMOUNT');
+    if (saldo && (!ultimo || cuando >= ultimo.cuando)) ultimo = { cuando: cuando, saldo: numero_(saldo) };
+
+    // Dos renglones idénticos en el mismo segundo son dos movimientos distintos.
+    const base = ['mp', v('SOURCE_ID'), tipo, Math.floor(cuando / 1000), monto].join('|');
+    vistos[base] = (vistos[base] || 0) + 1;
+
+    const cuentaDestino = v('PAYOUT_BANK_ACCOUNT_NUMBER').replace(/\D/g, '');
+    movimientos.push({
+      id: base + (vistos[base] > 1 ? '|' + vistos[base] : ''),
+      fecha: isoLocal_(cuando),
+      origen: 'Mercado Pago',
+      moneda: /^USD$/i.test(v('CURRENCY')) ? 'USD' : 'ARS',
+      monto: monto,
+      tipo: tipo || 'otro',
+      ref: v('SOURCE_ID'),
+      detalle: tipo === 'payout' && cuentaDestino ? 'Transferencia a la cuenta terminada en ' + cuentaDestino.slice(-4) : '',
+      contraparte: monto > 0 ? textoSeguro_(v('PAYER_NAME')) : textoSeguro_(v('STORE_NAME')),
+      operacion: '',
+      // Solo los pagos tienen una ficha con nombre para consultar.
+      detallado: /^(payment|refund)$/.test(tipo) && /^\d+$/.test(v('SOURCE_ID')) ? '' : 'si',
+      categoria: '',
+      nota: '',
+    });
+  });
+
+  let saldo = null;
+  if (ultimo) saldo = ultimo.saldo;
+  else if (inicial !== null) saldo = redondear_(inicial + suma);
+  return { movimientos: movimientos, saldo: saldo };
+}
+
+/** Ubica cada campo por su nombre o, si el encabezado vino traducido, por su orden. */
+function ubicarColumnas_(encabezado, columnas) {
+  const nombres = encabezado.map(h => String(h).trim().toUpperCase());
+  const lugar = {};
+  nombres.forEach((n, i) => { if (lugar[n] === undefined) lugar[n] = i; });
+  if (CAMPOS_BASICOS.every(c => lugar[c] !== undefined)) return lugar;
+  if (columnas.length === nombres.length) {
+    const porOrden = {};
+    columnas.forEach((c, i) => { porOrden[c] = i; });
+    return porOrden;
+  }
+  throw aviso_('El informe de Mercado Pago vino con un formato que no conozco.');
+}
+
+function leerCsv_(texto) {
+  const t = String(texto).replace(/^\uFEFF/, '');
+  const primera = t.split(/\r?\n/, 1)[0];
+  const separador = [';', ',', '\t'].sort((a, b) => primera.split(b).length - primera.split(a).length)[0];
+  const filas = [];
+  let fila = [];
+  let celda = '';
+  let entreComillas = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (entreComillas) {
+      if (c !== '"') celda += c;
+      else if (t[i + 1] === '"') { celda += '"'; i++; }
+      else entreComillas = false;
+    } else if (c === '"') {
+      entreComillas = true;
+    } else if (c === separador) {
+      fila.push(celda); celda = '';
+    } else if (c === '\n') {
+      fila.push(celda); filas.push(fila); fila = []; celda = '';
+    } else if (c !== '\r') {
+      celda += c;
+    }
+  }
+  if (celda || fila.length) { fila.push(celda); filas.push(fila); }
+  return filas.filter(f => f.some(x => x.trim()));
+}
+
+/** Entiende 1234.56, 1.234,56 y 1,234.56. */
+function numero_(texto) {
+  const t = String(texto).replace(/[^\d.,-]/g, '');
+  if (!t) return 0;
+  const ultimo = Math.max(t.lastIndexOf('.'), t.lastIndexOf(','));
+  const esDecimal = ultimo >= 0 && t.length - ultimo - 1 <= 2;
+  const entero = (esDecimal ? t.slice(0, ultimo) : t).replace(/[.,]/g, '');
+  return Number(entero + (esDecimal ? '.' + (t.slice(ultimo + 1) || '0') : '')) || 0;
+}
+
+/** Fecha del informe a milisegundos. Sin huso horario, la tomo como hora argentina. */
+function fechaMs_(texto) {
+  const m = String(texto).trim()
+    .match(/^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d))?(?:\.\d+)?)?\s*(Z|[+-]\d\d:?\d\d)?$/);
+  if (!m) return null;
+  const base = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  if (!m[7]) return base - DESFASE_AR;
+  if (m[7] === 'Z') return base;
+  const signo = m[7][0] === '-' ? -1 : 1;
+  const d = m[7].replace(/\D/g, '');
+  return base - signo * (Number(d.slice(0, 2)) * HORA + Number(d.slice(2)) * MINUTO);
+}
+
+/* ---------------------------------------------------- Nombres de cada pago */
+
+/** Busca el nombre de los pagos nuevos. Si uno no se puede ver, queda sin nombre. */
+function completarDetalles_(estado) {
+  const hoja = hoja_('Movimientos', COLUMNAS);
+  const filas = leerMovimientos_();
+  const pendientes = [];
+  filas.forEach((m, i) => { if (!m.detallado) pendientes.push(i); });
+  const lote = pendientes.slice(0, LOTE_DETALLES);
+  estado.sinDetalle = pendientes.length - lote.length;
+  if (!lote.length) return;
+
+  const respuestas = UrlFetchApp.fetchAll(lote.map(i => ({
+    url: API_MP + '/v1/payments/' + filas[i].ref,
+    headers: { Authorization: 'Bearer ' + clave_() },
+    muteHttpExceptions: true,
+  })));
+  lote.forEach((i, n) => {
+    const codigo = respuestas[n].getResponseCode();
+    if (codigo === 429 || codigo >= 500) { estado.sinDetalle++; return; }
+    const pago = codigo === 200 ? comoJson_(respuestas[n].getContentText('UTF-8')) : null;
+    if (pago) Object.assign(filas[i], detalleDePago_(pago, filas[i]));
+    filas[i].detallado = 'si';
+  });
+
+  const desde = lote[0];
+  const campos = ['detalle', 'contraparte', 'operacion', 'detallado'];
+  const bloque = filas.slice(desde, lote[lote.length - 1] + 1).map(m => campos.map(c => m[c]));
+  hoja.getRange(desde + 2, COLUMNAS.indexOf('detalle') + 1, bloque.length, campos.length).setValues(bloque);
+}
+
+function detalleDePago_(pago, m) {
+  const punto = (pago.point_of_interaction || {}).transaction_data || {};
+  const banco = punto.bank_info || {};
+  const pagador = pago.payer || {};
+  const otro = m.monto > 0
+    ? (banco.payer || {}).account_holder_name || [pagador.first_name, pagador.last_name].filter(Boolean).join(' ')
+    : (banco.collector || {}).account_holder_name || pago.statement_descriptor;
+  return {
+    detalle: textoSeguro_(pago.description) || m.detalle,
+    contraparte: m.contraparte || textoSeguro_(otro),
+    operacion: textoSeguro_(pago.operation_type),
+  };
+}
+
+/* ------------------------------------------------- Clasificar y presentar */
+
+/**
+ * "clase" dice en qué cuenta entra: ingreso, gasto o interno. Una devolución de
+ * una compra es plata que vuelve: baja el gasto en vez de sumar como ingreso.
+ */
+function paraMostrar_(m, reglas) {
+  const titulo = m.contraparte || (esGenerico_(m.detalle) ? '' : m.detalle);
+  let base = m.monto > 0 ? 'ingreso' : 'gasto';
+  if (/^(refund|mediation|dispute|chargeback)/.test(m.tipo)) base = m.monto > 0 ? 'gasto' : 'ingreso';
+  if (/^(tax_|fee|shipping)/.test(m.tipo)) base = 'gasto';
+  let clase = /^(reserve|restriction)/.test(m.tipo) ? 'interno' : base;
+
+  let categoria = m.categoria || reglas[normalizar_(titulo)] || '';
+  if (categoria === ENTRE_CUENTAS) clase = 'interno';
+  else if (clase === 'interno') categoria = ENTRE_CUENTAS;
+  else if (CATEGORIAS[clase].indexOf(categoria) < 0) categoria = categoriaAutomatica_(m, clase, titulo);
+
+  return {
+    id: m.id,
+    fecha: m.fecha,
+    origen: m.origen,
+    moneda: m.moneda,
+    monto: m.monto,
+    clase: clase,
+    base: base,
+    categoria: categoria,
+    titulo: titulo || (NOMBRES_TIPO[m.tipo] || {})[base] || nombreDeTipo_(m.tipo, base),
+    detalle: m.detalle,
+    nota: m.nota,
+    manual: m.id.indexOf('m-') === 0,
+  };
+}
+
+function categoriaAutomatica_(m, clase, titulo) {
+  if (clase === 'ingreso') {
+    if (/^asset_management/.test(m.tipo)) return 'Rendimientos';
+    if (/\b(sueldo|haberes|salario|aguinaldo)\b/.test(normalizar_(titulo + ' ' + m.detalle))) return 'Sueldo';
+    if (m.operacion === 'regular_payment' || m.operacion === 'pos_payment') return 'Ventas y cobros';
+    return m.tipo === 'payment' ? 'Transferencias recibidas' : 'Otros ingresos';
+  }
+  if (/^(tax_|fee)/.test(m.tipo)) return 'Impuestos y comisiones';
+  if (m.tipo === 'credit_payment') return 'Préstamos y cuotas';
+  if (m.tipo === 'payout' || m.operacion === 'money_transfer') return 'Transferencias';
+  if (m.operacion === 'recurring_payment') return 'Suscripciones';
+  const texto = normalizar_([titulo, m.detalle].join(' '));
+  for (const [categoria, patron] of PALABRAS) if (patron.test(texto)) return categoria;
+  return /^asset_management/.test(m.tipo) ? 'Otros gastos' : (m.tipo === 'payment' ? 'Compras' : 'Otros gastos');
+}
+
+function nombreDeTipo_(tipo, clase) {
+  if (/^tax_/.test(tipo)) return 'Impuesto';
+  if (/^fee/.test(tipo)) return 'Comisión';
+  if (/^shipping/.test(tipo)) return 'Envío';
+  if (/^(mediation|dispute|chargeback)/.test(tipo)) return 'Reclamo';
+  if (/^(reserve|restriction)/.test(tipo)) return 'Dinero apartado';
+  return clase === 'ingreso' ? 'Ingreso' : 'Gasto';
+}
+
+function esGenerico_(detalle) {
+  return !detalle || /^(varios|producto|pago|payment|bank transfer|transferencia|money transfer|venta presencial)$/i.test(detalle.trim());
+}
+
+/* ------------------------------------------------------- Cargar y corregir */
+
+function apiAgregar(datos) {
+  return responder_(() => conCandado_(() => {
+    const d = datos || {};
+    const clase = d.clase === 'ingreso' ? 'ingreso' : 'gasto';
+    const monto = redondear_(Number(d.monto));
+    if (!(monto > 0) || monto > 1e12) throw aviso_('Poné un monto mayor que cero.');
+    const ms = fechaMs_(String(d.fecha || ''));
+    if (ms === null) throw aviso_('Elegí una fecha.');
+    if (ms > Date.now() + DIA) throw aviso_('La fecha todavía no llegó.');
+    if (CATEGORIAS[clase].indexOf(d.categoria) < 0) throw aviso_('Elegí una categoría.');
+    const m = {
+      id: 'm-' + Utilities.getUuid(),
+      fecha: isoLocal_(ms),
+      origen: textoSeguro_(d.cuenta) || 'Efectivo',
+      moneda: d.moneda === 'USD' ? 'USD' : 'ARS',
+      monto: clase === 'ingreso' ? monto : -monto,
+      tipo: 'manual',
+      ref: '',
+      detalle: textoSeguro_(d.detalle),
+      contraparte: '',
+      operacion: '',
+      detallado: 'si',
+      categoria: d.categoria,
+      nota: '',
+    };
+    agregarMovimientos_([m]);
+    return paraMostrar_(m, {});
+  }));
+}
+
+/** Cambia la categoría o la nota. Con "siempre", vale para todo lo que tenga ese nombre. */
+function apiEditar(datos) {
+  return responder_(() => conCandado_(() => {
+    const d = datos || {};
+    const validas = CATEGORIAS.gasto.concat(CATEGORIAS.ingreso, CATEGORIAS.interno);
+    if (validas.indexOf(d.categoria) < 0) throw aviso_('Elegí una categoría.');
+    const filas = leerMovimientos_();
+    const i = filas.findIndex(m => m.id === d.id);
+    if (i < 0) throw aviso_('No encontré ese movimiento. Actualizá la app.');
+    filas[i].categoria = d.categoria;
+    filas[i].nota = textoSeguro_(d.nota);
+    hoja_('Movimientos', COLUMNAS)
+      .getRange(i + 2, COLUMNAS.indexOf('categoria') + 1, 1, 2)
+      .setValues([[filas[i].categoria, filas[i].nota]]);
+    const nombre = normalizar_(filas[i].contraparte || (esGenerico_(filas[i].detalle) ? '' : filas[i].detalle));
+    if (d.siempre && nombre) guardarRegla_(nombre, d.categoria);
+    return true;
+  }));
+}
+
+function apiBorrar(id) {
+  return responder_(() => conCandado_(() => {
+    if (String(id).indexOf('m-') !== 0) throw aviso_('Solo se pueden borrar los movimientos que cargaste a mano.');
+    const i = leerMovimientos_().findIndex(m => m.id === id);
+    if (i >= 0) hoja_('Movimientos', COLUMNAS).deleteRow(i + 2);
+    return true;
+  }));
+}
+
+/* ---------------------------------------------------------------- Planilla */
+
+function planilla_() {
+  const id = propiedades_().getProperty('PLANILLA');
+  if (id) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (e) {
+      throw aviso_('No pude abrir la planilla "' + NOMBRE_PLANILLA + '". Si la borraste, restaurala desde la papelera de Google Drive.');
+    }
+  }
+  const nueva = SpreadsheetApp.create(NOMBRE_PLANILLA);
+  propiedades_().setProperty('PLANILLA', nueva.getId());
+  return nueva;
+}
+
+function hoja_(nombre, columnas) {
+  const libro = planilla_();
+  let hoja = libro.getSheetByName(nombre);
+  if (!hoja) {
+    hoja = libro.insertSheet(nombre);
+    hoja.getRange(1, 1, 1, columnas.length).setValues([columnas]);
+    hoja.setFrozenRows(1);
+  }
+  return hoja;
+}
+
+function leerHoja_(nombre, columnas) {
+  const hoja = hoja_(nombre, columnas);
+  const ultima = hoja.getLastRow();
+  if (ultima < 2) return [];
+  return hoja.getRange(2, 1, ultima - 1, columnas.length).getValues().map(fila => {
+    const m = {};
+    columnas.forEach((c, i) => { m[c] = c === 'monto' ? Number(fila[i]) || 0 : String(fila[i]); });
+    return m;
+  });
+}
+
+function leerMovimientos_() {
+  return leerHoja_('Movimientos', COLUMNAS);
+}
+
+/** Agrega los que faltan. Devuelve cuántos de los nuevos esperan su nombre. */
+function agregarMovimientos_(movimientos) {
+  const yaEstan = new Set(leerMovimientos_().map(m => m.id));
+  const nuevos = movimientos.filter(m => !yaEstan.has(m.id));
+  if (!nuevos.length) return 0;
+  const hoja = hoja_('Movimientos', COLUMNAS);
+  const desde = hoja.getLastRow() + 1;
+  const faltan = desde + nuevos.length - 1 - hoja.getMaxRows();
+  if (faltan > 0) hoja.insertRowsAfter(hoja.getMaxRows(), faltan);
+  const rango = hoja.getRange(desde, 1, nuevos.length, COLUMNAS.length);
+  // Como texto, para que la planilla no convierta fechas ni números de operación.
+  rango.setNumberFormats(nuevos.map(() => COLUMNAS.map(c => (c === 'monto' ? '#,##0.00' : '@'))));
+  rango.setValues(nuevos.map(m => COLUMNAS.map(c => m[c])));
+  return nuevos.filter(m => !m.detallado).length;
+}
+
+function leerReglas_() {
+  const reglas = {};
+  leerHoja_('Reglas', COLUMNAS_REGLAS).forEach(r => { reglas[r.nombre] = r.categoria; });
+  return reglas;
+}
+
+function guardarRegla_(nombre, categoria) {
+  const hoja = hoja_('Reglas', COLUMNAS_REGLAS);
+  const i = leerHoja_('Reglas', COLUMNAS_REGLAS).findIndex(r => r.nombre === nombre);
+  const fila = i >= 0 ? i + 2 : hoja.getLastRow() + 1;
+  if (fila > hoja.getMaxRows()) hoja.insertRowsAfter(hoja.getMaxRows(), 1);
+  hoja.getRange(fila, 1, 1, 2).setNumberFormats([['@', '@']]).setValues([[nombre, categoria]]);
+}
+
+/* ------------------------------------------------------------------ Estado */
+
+function propiedades_() {
+  return PropertiesService.getUserProperties();
+}
+
+function clave_() {
+  return propiedades_().getProperty('MP_CLAVE') || '';
+}
+
+function leerEstado_() {
+  const vacio = {
+    cuenta: '', columnas: [], cola: [], tarea: null, total: 0, huecos: [], hasta: 0,
+    ultimaOk: 0, sinDetalle: 0, saldo: null, saldoFecha: '', error: '', claveMala: false,
+  };
+  return Object.assign(vacio, comoJson_(propiedades_().getProperty('ESTADO') || '{}'));
+}
+
+function guardarEstado_(estado) {
+  propiedades_().setProperty('ESTADO', JSON.stringify(estado));
+}
+
+/** Lo que ve la página. La clave nunca sale de acá. */
+function estadoPublico_(estado) {
+  const id = propiedades_().getProperty('PLANILLA');
+  const quedan = estado.cola.length + (estado.tarea ? 1 : 0);
+  return {
+    conectado: Boolean(clave_()),
+    claveMala: estado.claveMala,
+    cuenta: estado.cuenta,
+    trabajando: Boolean(clave_()) && trabajando_(estado),
+    listos: Math.max(0, estado.total - quedan),
+    total: estado.total,
+    ultimaOk: estado.ultimaOk,
+    error: estado.error,
+    huecos: estado.huecos.map(h => isoLocal_(h.desde).slice(0, 7)),
+    saldo: estado.saldo,
+    saldoFecha: estado.saldoFecha,
+    planilla: id ? 'https://docs.google.com/spreadsheets/d/' + id : '',
+  };
+}
+
+/* ------------------------------------------------------------ Herramientas */
+
+function responder_(accion) {
+  try {
+    return JSON.stringify({ ok: true, datos: accion() });
+  } catch (e) {
+    if (!e.esAviso) console.error(e.stack || e);
+    return JSON.stringify({ ok: false, mensaje: e.esAviso ? e.message : 'Algo falló. Probá de nuevo en un momento.' });
+  }
+}
+
+/** Un error con un mensaje pensado para mostrar tal cual. */
+function aviso_(mensaje) {
+  const e = new Error(mensaje);
+  e.esAviso = true;
+  return e;
+}
+
+function conCandado_(accion) {
+  const candado = LockService.getScriptLock();
+  if (!candado.tryLock(20 * 1000)) throw aviso_('La app está terminando de actualizarse. Probá en unos segundos.');
+  try {
+    return accion();
+  } finally {
+    candado.releaseLock();
+  }
+}
+
+function comoJson_(texto) {
+  try { return JSON.parse(texto); } catch (e) { return null; }
+}
+
+function redondear_(n) {
+  return Math.round(n * 100) / 100;
+}
+
+function isoLocal_(ms) {
+  return new Date(ms + DESFASE_AR).toISOString().slice(0, 19);
+}
+
+function isoUTC_(ms) {
+  return new Date(ms).toISOString().slice(0, 19) + 'Z';
+}
+
+/** Texto ajeno: corto, en un renglón y sin "=" adelante, para que la planilla no lo tome como fórmula. */
+function textoSeguro_(valor) {
+  return String(valor === null || valor === undefined ? '' : valor)
+    .replace(/\s+/g, ' ').replace(/^[\s=+']+/, '').trim().slice(0, 140);
+}
+
+function normalizar_(texto) {
+  return String(texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/* La página. Se genera con herramientas/armar.mjs: no la edites acá. */
+const PAGINA_HTML = "<!DOCTYPE html>\n<html lang=\"es-AR\">\n<head>\n<meta charset=\"utf-8\">\n<title>Orbe</title>\n<style>\n  :root {\n    color-scheme: light;\n    --pagina: #eef1f5; --tarjeta: #ffffff; --hundido: #f3f5f8;\n    --tinta: #14181f; --tinta-2: #566072; --linea: #dfe4ea;\n    --acento: #1b64be; --sobre-acento: #ffffff;\n    --entra: #257de0; --sale: #f47230; --barra: #257de0; --pista: #dbe8f8;\n    --mal: #c02c2d; --mal-fondo: #fdeceb; --aviso-fondo: #e6effb;\n    --sombra: 0 1px 2px rgba(20,24,31,.05), 0 6px 20px rgba(20,24,31,.05);\n  }\n  @media (prefers-color-scheme: dark) {\n    :root {\n      color-scheme: dark;\n      --pagina: #0e1115; --tarjeta: #191919; --hundido: #232527;\n      --tinta: #efefef; --tinta-2: #a5abb5; --linea: #2d3034;\n      --acento: #84b9f3; --sobre-acento: #0e1115;\n      --entra: #338ced; --sale: #e76624; --barra: #338ced; --pista: #1b2c42;\n      --mal: #f08a8a; --mal-fondo: #35191a; --aviso-fondo: #172638;\n      --sombra: none;\n    }\n  }\n  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }\n  html { -webkit-text-size-adjust: 100%; }\n  body {\n    margin: 0; background: var(--pagina); color: var(--tinta);\n    font: 16px/1.45 system-ui, Roboto, \"Helvetica Neue\", Arial, sans-serif;\n    padding: 0 16px calc(104px + env(safe-area-inset-bottom));\n  }\n  button, input, select, textarea { font: inherit; color: inherit; }\n  button { cursor: pointer; background: none; border: 0; padding: 0; }\n  :focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }\n  h1, h2, h3, p { margin: 0; }\n  [hidden] { display: none !important; }\n  .ancho { max-width: 560px; margin: 0 auto; }\n  .num { font-variant-numeric: tabular-nums; }\n  .suave { color: var(--tinta-2); }\n  .chico { font-size: 14px; }\n\n  header { padding: 14px 0 6px; }\n  .marca { display: flex; align-items: center; gap: 10px; min-height: 44px; }\n  .marca svg { width: 26px; height: 26px; flex: none; }\n  .marca h1 { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }\n  .marca .estado { margin-left: auto; font-size: 14px; color: var(--tinta-2); text-align: right; }\n  .redondo { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; flex: none; }\n  .redondo svg { width: 22px; height: 22px; }\n  .redondo:disabled { opacity: .3; cursor: default; }\n  .girando svg { animation: girar 1.1s linear infinite; }\n  @keyframes girar { to { transform: rotate(360deg); } }\n\n  .mes { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }\n  .mes strong { font-size: 18px; font-weight: 650; }\n\n  .tarjeta { background: var(--tarjeta); border-radius: 20px; padding: 18px; margin-bottom: 12px; box-shadow: var(--sombra); }\n  .tarjeta h2 { font-size: 16px; font-weight: 650; margin-bottom: 12px; }\n  .cinta { border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; background: var(--aviso-fondo); font-size: 15px; }\n  .cinta.mal { background: var(--mal-fondo); }\n  .cinta button { color: var(--acento); font-weight: 650; text-decoration: underline; text-underline-offset: 3px; padding: 6px 0; }\n  .progreso { height: 6px; border-radius: 3px; background: var(--pista); margin-top: 8px; overflow: hidden; }\n  .progreso i { display: block; height: 100%; border-radius: 3px; background: var(--barra); transition: width .4s; }\n\n  .orbita { position: relative; max-width: 300px; margin: 2px auto 14px; container-type: inline-size; }\n  .orbita svg { display: block; width: 100%; }\n  .orbita .centro { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 40px; }\n  .orbita .cifra { font-size: 36px; font-weight: 700; letter-spacing: -.03em; line-height: 1.15; white-space: nowrap; }\n  .orbita .centro span { font-size: 14px; color: var(--tinta-2); }\n  .dos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }\n  .ficha { background: var(--hundido); border-radius: 14px; padding: 12px; min-width: 0; }\n  .ficha .rotulo { display: flex; align-items: center; gap: 7px; font-size: 14px; color: var(--tinta-2); }\n  .ficha .valor { font-size: 21px; font-weight: 650; letter-spacing: -.02em; margin-top: 2px; white-space: nowrap; }\n  .ficha .delta { font-size: 13px; color: var(--tinta-2); margin-top: 2px; }\n  .punto { width: 10px; height: 10px; border-radius: 3px; flex: none; }\n  .punto.entra { background: var(--entra); } .punto.sale { background: var(--sale); }\n\n  .leyenda { display: flex; gap: 16px; font-size: 14px; color: var(--tinta-2); margin: -4px 0 8px; }\n  .leyenda span { display: flex; align-items: center; gap: 7px; }\n  .columnas { display: block; width: 100%; touch-action: manipulation; }\n  .columnas text { fill: var(--tinta-2); font-size: 12px; }\n  .columnas .elegido { fill: var(--tinta); font-weight: 650; }\n  .columnas .banda { fill: transparent; cursor: pointer; }\n  .columnas .banda:focus-visible { outline: none; stroke: var(--acento); stroke-width: 2; }\n  .lectura { font-size: 14px; color: var(--tinta-2); margin-top: 6px; }\n  .lectura b { color: var(--tinta); font-weight: 650; }\n\n  .rubro { display: block; width: 100%; text-align: left; padding: 8px 0; min-height: 44px; }\n  .rubro .linea { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; }\n  .rubro .linea span:last-child { font-weight: 600; white-space: nowrap; }\n  .rubro .via { display: block; height: 8px; margin-top: 5px; }\n  .rubro .via i { display: block; height: 100%; min-width: 3px; background: var(--sale); border-radius: 0 4px 4px 0; }\n\n  .datos { list-style: none; margin: 0; padding: 0; }\n  .datos li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--linea); font-size: 15px; }\n  .datos li:first-child { border-top: 0; padding-top: 0; }\n  .datos li:last-child { padding-bottom: 0; }\n  .datos span:first-child { color: var(--tinta-2); }\n  .datos span:last-child { text-align: right; font-weight: 600; max-width: 62%; overflow-wrap: break-word; }\n  .datos small { display: block; font-weight: 400; color: var(--tinta-2); font-size: 13px; }\n\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  th { text-align: right; font-weight: 500; color: var(--tinta-2); padding: 0 0 8px; }\n  td + td, th + th { padding-left: 10px !important; }\n  td { text-align: right; padding: 9px 0; border-top: 1px solid var(--linea); white-space: nowrap; }\n  th:first-child, td:first-child { text-align: left; }\n  tfoot td { font-weight: 650; }\n\n  .filtros { display: flex; gap: 8px; margin: 4px 0 12px; flex-wrap: wrap; }\n  .chip { min-height: 40px; padding: 0 15px; border-radius: 20px; background: var(--tarjeta); font-size: 15px; box-shadow: var(--sombra); }\n  .chip[aria-pressed=\"true\"] { background: var(--acento); color: var(--sobre-acento); }\n  .buscar { width: 100%; min-height: 48px; border: 1px solid var(--linea); border-radius: 14px; background: var(--tarjeta); padding: 0 14px; margin-bottom: 10px; }\n  .dia { display: flex; justify-content: space-between; font-size: 14px; color: var(--tinta-2); padding: 14px 4px 6px; }\n  .grupo { background: var(--tarjeta); border-radius: 16px; box-shadow: var(--sombra); overflow: hidden; }\n  .mov { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 12px 14px; min-height: 60px; border-top: 1px solid var(--linea); }\n  .mov:first-child { border-top: 0; }\n  .mov .que { flex: 1; min-width: 0; }\n  .mov .que b { display: block; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n  .mov .que small { display: block; color: var(--tinta-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n  .mov .cuanto { font-weight: 600; white-space: nowrap; }\n  .mov.interno .cuanto { color: var(--tinta-2); font-weight: 400; }\n\n  nav { position: fixed; left: 0; right: 0; bottom: 0; background: var(--tarjeta); border-top: 1px solid var(--linea); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }\n  nav .ancho { display: grid; grid-template-columns: repeat(4, 1fr); }\n  nav button { min-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 13px; color: var(--tinta-2); }\n  nav button svg { width: 24px; height: 24px; }\n  nav button[aria-current=\"page\"] { color: var(--acento); font-weight: 650; }\n\n  dialog { width: 100%; max-width: 560px; margin: auto auto 0; border: 0; padding: 0; background: var(--tarjeta); color: var(--tinta); border-radius: 22px 22px 0 0; max-height: 92vh; }\n  dialog::backdrop { background: rgba(8,11,15,.5); }\n  .hoja { padding: 18px 18px calc(20px + env(safe-area-inset-bottom)); }\n  .hoja .titulo { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }\n  .hoja h2 { font-size: 19px; font-weight: 650; min-width: 0; overflow-wrap: anywhere; }\n  label.campo { display: block; font-size: 14px; color: var(--tinta-2); margin-top: 14px; }\n  .campo input, .campo select { display: block; width: 100%; min-height: 50px; margin-top: 5px; padding: 0 14px; border: 1px solid var(--linea); border-radius: 14px; background: var(--hundido); color: var(--tinta); font-size: 16px; }\n  .campo input.monto { font-size: 28px; font-weight: 650; min-height: 62px; }\n  .tilde { display: flex; gap: 12px; align-items: center; min-height: 48px; margin-top: 8px; font-size: 15px; }\n  .tilde input { width: 22px; height: 22px; flex: none; accent-color: var(--acento); }\n  .boton { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 52px; border-radius: 16px; background: var(--acento); color: var(--sobre-acento); font-weight: 650; margin-top: 16px; text-decoration: none; }\n  .boton.segundo { background: var(--hundido); color: var(--tinta); }\n  .boton.peligro { background: none; color: var(--mal); }\n  .boton:disabled { opacity: .55; }\n  .partido { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--hundido); border-radius: 14px; padding: 4px; }\n  .partido button { min-height: 44px; border-radius: 11px; }\n  .partido button[aria-pressed=\"true\"] { background: var(--tarjeta); font-weight: 650; box-shadow: 0 1px 3px rgba(0,0,0,.14); }\n  ol.pasos { margin: 0; padding: 0 0 0 22px; }\n  ol.pasos li { padding: 4px 0 4px 4px; }\n  a { color: var(--acento); }\n\n  #aviso { position: fixed; left: 16px; right: 16px; bottom: calc(80px + env(safe-area-inset-bottom)); max-width: 528px; margin: 0 auto; background: var(--tinta); color: var(--tarjeta); padding: 13px 16px; border-radius: 14px; font-size: 15px; z-index: 20; }\n  .vacio { text-align: center; padding: 34px 12px; color: var(--tinta-2); }\n  #cargando { min-height: 60vh; display: grid; place-items: center; color: var(--tinta-2); }\n  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }\n</style>\n</head>\n<body>\n<div class=\"ancho\">\n  <header>\n    <div class=\"marca\">\n      <svg viewBox=\"0 0 26 26\" aria-hidden=\"true\"><circle cx=\"13\" cy=\"13\" r=\"9.5\" fill=\"none\" stroke=\"var(--entra)\" stroke-width=\"3\"/><circle cx=\"19.7\" cy=\"6.3\" r=\"4.6\" fill=\"var(--sale)\" stroke=\"var(--pagina)\" stroke-width=\"2\"/></svg>\n      <h1>Orbe</h1>\n      <span class=\"estado\" id=\"estado\" role=\"status\"></span>\n      <button class=\"redondo\" id=\"actualizar\" aria-label=\"Actualizar movimientos\" hidden><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M20 12a8 8 0 1 1-2.6-5.9\"/><path d=\"M20 3v5h-5\"/></svg></button>\n    </div>\n  </header>\n\n  <div id=\"cargando\" role=\"status\">Abriendo tus cuentas…</div>\n  <div id=\"cintas\"></div>\n  <div class=\"mes\" id=\"mes\" hidden>\n    <button class=\"redondo\" id=\"antes\" aria-label=\"Mes anterior\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M15 5l-7 7 7 7\"/></svg></button>\n    <strong id=\"nombreMes\" aria-live=\"polite\"></strong>\n    <button class=\"redondo\" id=\"despues\" aria-label=\"Mes siguiente\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M9 5l7 7-7 7\"/></svg></button>\n  </div>\n  <div class=\"filtros\" id=\"monedas\" hidden></div>\n  <main id=\"vista\"></main>\n</div>\n\n<nav id=\"barra\" hidden><div class=\"ancho\">\n  <button data-ir=\"resumen\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M5 20v-7M12 20V5M19 20v-10\"/></svg>Resumen</button>\n  <button data-ir=\"movimientos\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M4 7h16M4 12h16M4 17h10\"/></svg>Movimientos</button>\n  <button id=\"cargar\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 8v8M8 12h8\"/></svg>Cargar</button>\n  <button data-ir=\"ajustes\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M4 8h9M19 8h1M4 16h1M11 16h9\"/><circle cx=\"16\" cy=\"8\" r=\"2.6\"/><circle cx=\"8\" cy=\"16\" r=\"2.6\"/></svg>Ajustes</button>\n</div></nav>\n\n<dialog id=\"dialogo\"></dialog>\n<div id=\"aviso\" role=\"alert\" hidden></div>\n\n<script>\n(function () {\n  'use strict';\n  var PANEL_MP = 'https://www.mercadopago.com.ar/developers/panel/app';\n  var MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];\n  var DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];\n  var CUENTAS = ['Efectivo', 'BBVA', 'ARQ (DolarApp)', 'Otra cuenta'];\n  var ENTRE_CUENTAS = 'Entre mis cuentas';\n\n  var datos = null;\n  var ver = { pagina: 'resumen', mes: '', moneda: 'ARS', filtro: 'todo', texto: '', rubro: '', limite: 150 };\n  var reloj = null;\n  var faltaRecargar = false;\n\n  /* ---------------------------------------------------------- Herramientas */\n\n  function $(id) { return document.getElementById(id); }\n\n  // Todo texto entra como texto, nunca como HTML: los nombres vienen de terceros.\n  function el(nombre, atributos) {\n    var svg = /^(svg|g|path|circle|rect|line|text)$/.test(nombre);\n    var e = svg ? document.createElementNS('http://www.w3.org/2000/svg', nombre) : document.createElement(nombre);\n    Object.keys(atributos || {}).forEach(function (k) {\n      var v = atributos[k];\n      if (k === 'al') Object.keys(v).forEach(function (ev) { e.addEventListener(ev, v[ev]); });\n      else if (v === true) e.setAttribute(k, '');\n      else if (v !== false && v !== null && v !== undefined) e.setAttribute(k, v);\n    });\n    for (var i = 2; i < arguments.length; i++) agregar(e, arguments[i]);\n    return e;\n  }\n  function agregar(e, hijo) {\n    if (Array.isArray(hijo)) hijo.forEach(function (h) { agregar(e, h); });\n    else if (hijo !== null && hijo !== undefined && hijo !== false) e.appendChild(hijo.nodeType ? hijo : document.createTextNode(String(hijo)));\n  }\n\n  function servidor(funcion, argumento) {\n    return new Promise(function (bien, mal) {\n      google.script.run\n        .withSuccessHandler(function (texto) {\n          var r = JSON.parse(texto);\n          if (r.ok) bien(r.datos); else mal(new Error(r.mensaje));\n        })\n        .withFailureHandler(function () { mal(new Error('No pude conectarme. Fijate si tenés internet y probá de nuevo.')); })[funcion](argumento);\n    });\n  }\n\n  var ocultar = null;\n  function avisar(mensaje) {\n    clearTimeout(ocultar);\n    $('aviso').textContent = mensaje;\n    $('aviso').hidden = false;\n    ocultar = setTimeout(function () { $('aviso').hidden = true; }, 5000);\n  }\n\n  function plata(n, moneda, centavos) {\n    var decimales = centavos || (moneda || ver.moneda) === 'USD' ? 2 : 0;\n    var t = Math.abs(n).toLocaleString('es-AR', { minimumFractionDigits: decimales, maximumFractionDigits: decimales });\n    var cero = Number(Math.abs(n).toFixed(decimales)) === 0;\n    return (n < 0 && !cero ? '−' : '') + ((moneda || ver.moneda) === 'USD' ? 'US$\\u00a0' : '$\\u00a0') + t;\n  }\n  function plataCorta(n) {\n    if (n >= 1e6) return (n / 1e6).toLocaleString('es-AR', { maximumFractionDigits: 1 }) + ' M';\n    if (n >= 1e4) return Math.round(n / 1e3).toLocaleString('es-AR') + ' mil';\n    return n.toLocaleString('es-AR', { maximumFractionDigits: 0 });\n  }\n  function mayuscula(t) { return t.charAt(0).toUpperCase() + t.slice(1); }\n  function nombreMes(mes) {\n    var p = mes.split('-');\n    return mayuscula(MESES[p[1] - 1]) + ' ' + p[0];\n  }\n  function sumarMes(mes, n) {\n    var p = mes.split('-');\n    return new Date(Date.UTC(+p[0], +p[1] - 1 + n, 1)).toISOString().slice(0, 7);\n  }\n  function diasDelMes(mes) {\n    var p = mes.split('-');\n    return new Date(Date.UTC(+p[0], +p[1], 0)).getUTCDate();\n  }\n  function nombreDia(fecha) {\n    var d = new Date(fecha.slice(0, 10) + 'T00:00:00Z');\n    var hoy = datos.ahora.slice(0, 10);\n    var ayer = new Date(new Date(hoy + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);\n    if (fecha.slice(0, 10) === hoy) return 'Hoy';\n    if (fecha.slice(0, 10) === ayer) return 'Ayer';\n    return mayuscula(DIAS[d.getUTCDay()]) + ' ' + d.getUTCDate() + ' de ' + MESES[d.getUTCMonth()];\n  }\n  function haceCuanto(ms) {\n    var min = Math.max(0, Math.round((Date.now() - ms) / 6e4));\n    if (min < 2) return 'Al día';\n    if (min < 60) return 'Hace ' + min + ' min';\n    var h = Math.round(min / 60);\n    return h < 24 ? 'Hace ' + h + ' h' : 'Hace ' + Math.round(h / 24) + (Math.round(h / 24) === 1 ? ' día' : ' días');\n  }\n\n  /* --------------------------------------------------------------- Cuentas */\n\n  function mesActual() { return datos.ahora.slice(0, 7); }\n\n  function delMes(mes, hastaDia) {\n    return datos.movimientos.filter(function (m) {\n      return m.moneda === ver.moneda && m.fecha.slice(0, 7) === mes && (!hastaDia || +m.fecha.slice(8, 10) <= hastaDia);\n    });\n  }\n\n  function resumir(lista) {\n    var r = { entro: 0, gasto: 0, cantidad: 0, rubros: {}, dias: {}, mayor: null };\n    lista.forEach(function (m) {\n      if (m.clase === 'interno') return;\n      r.cantidad++;\n      if (m.clase === 'ingreso') { r.entro += m.monto; return; }\n      r.gasto -= m.monto;\n      r.rubros[m.categoria] = (r.rubros[m.categoria] || 0) - m.monto;\n      var dia = m.fecha.slice(0, 10);\n      r.dias[dia] = (r.dias[dia] || 0) - m.monto;\n      if (m.monto < 0 && (!r.mayor || m.monto < r.mayor.monto)) r.mayor = m;\n    });\n    r.resultado = r.entro - r.gasto;\n    return r;\n  }\n\n  function comparar(ahora, antes, conQue) {\n    if (!(antes > 0)) return null;\n    var p = Math.round((ahora - antes) / antes * 100);\n    if (Math.abs(p) > 999) return null;\n    if (p === 0) return 'Igual que ' + conQue;\n    return Math.abs(p) + '% ' + (p > 0 ? 'más' : 'menos') + ' que ' + conQue;\n  }\n\n  function primerMes() {\n    return datos.movimientos.reduce(function (a, m) {\n      return m.moneda === ver.moneda && m.fecha.slice(0, 7) < a ? m.fecha.slice(0, 7) : a;\n    }, mesActual());\n  }\n\n  /* --------------------------------------------------------------- Dibujar */\n\n  function dibujar() {\n    var e = datos.estado;\n    var bienvenida = !e.conectado && !datos.movimientos.length && ver.pagina !== 'ajustes';\n    $('cargando').hidden = true;\n    $('barra').hidden = false;\n    $('mes').hidden = bienvenida || ver.pagina === 'ajustes';\n    $('nombreMes').textContent = nombreMes(ver.mes);\n    $('antes').disabled = ver.mes <= primerMes();\n    $('despues').disabled = ver.mes >= mesActual();\n    $('actualizar').hidden = !e.conectado;\n    $('actualizar').disabled = false;\n    $('actualizar').classList.toggle('girando', e.trabajando && !e.error);\n    $('estado').textContent = !e.conectado ? '' : e.trabajando && !e.error ? 'Actualizando…' : e.ultimaOk ? haceCuanto(e.ultimaOk) : '';\n    document.querySelectorAll('nav [data-ir]').forEach(function (b) {\n      if (b.dataset.ir === ver.pagina) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');\n    });\n    dibujarMonedas(bienvenida);\n    $('cintas').replaceChildren.apply($('cintas'), cintas());\n    var paginas = { resumen: vistaResumen, movimientos: vistaMovimientos, ajustes: vistaAjustes };\n    $('vista').replaceChildren.apply($('vista'), (bienvenida ? vistaBienvenida() : paginas[ver.pagina]()).filter(Boolean));\n  }\n\n  function dibujarMonedas(ocultas) {\n    var hay = {};\n    datos.movimientos.forEach(function (m) { hay[m.moneda] = true; });\n    var varias = hay.ARS && hay.USD;\n    if (!varias) ver.moneda = hay.USD && !hay.ARS ? 'USD' : 'ARS';\n    $('monedas').hidden = !varias || ocultas || ver.pagina === 'ajustes';\n    $('monedas').replaceChildren.apply($('monedas'), [['ARS', 'Pesos'], ['USD', 'Dólares']].map(function (p) {\n      return el('button', { 'class': 'chip', 'aria-pressed': String(ver.moneda === p[0]), al: { click: function () { ver.moneda = p[0]; dibujar(); } } }, p[1]);\n    }));\n  }\n\n  function cintas() {\n    var e = datos.estado, lista = [];\n    if (e.error) {\n      lista.push(el('div', { 'class': 'cinta mal' }, el('p', {}, e.error),\n        e.claveMala\n          ? el('button', { al: { click: function () { ir('ajustes'); } } }, 'Ir a Ajustes')\n          : el('button', { al: { click: actualizar } }, 'Probar ahora')));\n    } else if (e.trabajando && e.total > 2) {\n      lista.push(el('div', { 'class': 'cinta' },\n        el('p', {}, e.listos < e.total ? 'Trayendo tu historia de Mercado Pago: ' + e.listos + ' de ' + e.total + ' meses.' : 'Poniendo nombre a los pagos.'),\n        el('div', { 'class': 'progreso' }, el('i', { style: 'width:' + Math.max(4, e.listos / e.total * 100) + '%' })),\n        el('p', { 'class': 'chico suave', style: 'margin-top:8px' }, 'Podés cerrar la app. Sigue sola.')));\n    }\n    return lista;\n  }\n\n  function vistaBienvenida() {\n    return [\n      el('section', { 'class': 'tarjeta' },\n        el('h2', { style: 'font-size:22px' }, 'Conectá tu Mercado Pago'),\n        el('p', { 'class': 'suave' }, 'Una sola vez. Después los movimientos llegan solos y acá ves cuánto entra, cuánto gastás y cuánto te queda.'),\n        el('button', { 'class': 'boton', al: { click: function () { ir('ajustes'); } } }, 'Conectar'),\n        el('button', { 'class': 'boton segundo', style: 'margin-top:10px', al: { click: abrirCarga } }, 'Cargar un gasto a mano')),\n    ];\n  }\n\n  function vistaResumen() {\n    var actual = ver.mes === mesActual();\n    var hoy = +datos.ahora.slice(8, 10);\n    var r = resumir(delMes(ver.mes));\n    var previo = resumir(delMes(sumarMes(ver.mes, -1), actual ? hoy : 0));\n    var conQue = actual ? 'a esta altura de ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1] : 'en ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1];\n    return [\n      tarjetaResultado(r, previo, conQue, actual),\n      tarjetaMeses(),\n      tarjetaRubros(r),\n      tarjetaDatos(r, actual, hoy),\n      tarjetaTabla(),\n    ];\n  }\n\n  function tarjetaResultado(r, previo, conQue, actual) {\n    var parte = r.entro > 0 ? r.gasto / r.entro : (r.gasto > 0 ? 2 : 0);\n    var pasado = parte > 1;\n    var largo = 2 * Math.PI * 104;\n    var dibujo = Math.max(0, Math.min(1, parte)) * largo;\n    var corte = parte > 0.01 && parte < 0.99 ? 3 : 0;\n    // El anillo entero es lo que entró; la parte naranja es lo que ya se gastó.\n    var arco = function (desde, hasta, color) {\n      return hasta - desde > corte && el('circle', { cx: 120, cy: 120, r: 104, fill: 'none', stroke: color, 'stroke-width': 14, 'stroke-dasharray': (hasta - desde - corte) + ' ' + largo, 'stroke-dashoffset': -(desde + corte / 2), transform: 'rotate(-90 120 120)' });\n    };\n    var texto = r.entro > 0\n      ? (pasado ? 'Gastaste más de lo que entró' : 'Gastaste el ' + Math.round(parte * 100) + '% de lo que entró')\n      : (r.gasto > 0 ? 'Este mes no entró plata' : 'Sin movimientos este mes');\n    var cifra = plata(r.resultado);\n    return el('section', { 'class': 'tarjeta', 'aria-label': 'Resultado del mes' },\n      el('div', { 'class': 'orbita' },\n        el('svg', { viewBox: '0 0 240 240', 'aria-hidden': 'true' },\n          pasado ? arco(0, largo, 'var(--mal)')\n            : r.entro > 0 ? [arco(0, dibujo, 'var(--sale)'), arco(dibujo, largo, 'var(--entra)')]\n            : arco(0, largo, 'var(--linea)')),\n        el('div', { 'class': 'centro' },\n          el('span', {}, r.resultado < 0 ? (actual ? 'Vas perdiendo' : 'Perdiste') : (actual ? 'Te quedan' : 'Te quedaron')),\n          el('strong', { 'class': 'cifra', style: 'font-size:min(36px,' + Math.floor(1450 / cifra.length) / 10 + 'cqw)' }, cifra),\n          el('span', {}, texto))),\n      el('div', { 'class': 'dos' },\n        ficha('entra', 'Entró', r.entro, comparar(r.entro, previo.entro, conQue)),\n        ficha('sale', 'Gastaste', r.gasto, comparar(r.gasto, previo.gasto, conQue))));\n  }\n\n  function ficha(clase, rotulo, valor, delta) {\n    return el('div', { 'class': 'ficha' },\n      el('div', { 'class': 'rotulo' }, el('i', { 'class': 'punto ' + clase }), rotulo),\n      el('div', { 'class': 'valor', style: plata(valor).length > 12 ? 'font-size:15px' : null }, plata(valor)),\n      delta && el('div', { 'class': 'delta' }, delta));\n  }\n\n  function escala(maximo) {\n    if (!(maximo > 0)) return { paso: 1, tope: 1 };\n    var crudo = maximo / 3, base = Math.pow(10, Math.floor(Math.log10(crudo)));\n    var paso = [1, 2, 2.5, 5, 10].map(function (k) { return k * base; }).filter(function (p) { return p >= crudo; })[0];\n    return { paso: paso, tope: Math.ceil(maximo / paso) * paso };\n  }\n\n  function tarjetaMeses() {\n    var ultimo = ver.mes < sumarMes(mesActual(), -5) ? sumarMes(ver.mes, 5) : mesActual();\n    var meses = [];\n    for (var n = 5; n >= 0; n--) meses.push(sumarMes(ultimo, -n));\n    var filas = meses.map(function (m) { var r = resumir(delMes(m)); r.mes = m; return r; });\n    var maximo = Math.max.apply(null, filas.map(function (r) { return Math.max(r.entro, r.gasto); }));\n    if (!(maximo > 0)) return null;\n\n    var W = 340, H = 180, izq = 46, arriba = 8, piso = 152;\n    var eje = escala(maximo);\n    var y = function (v) { return piso - Math.max(0, v) / eje.tope * (piso - arriba); };\n    var ancho = (W - izq) / 6, barra = 16;\n    var svg = el('svg', { 'class': 'columnas', viewBox: '0 0 ' + W + ' ' + H, role: 'group', 'aria-label': 'Entradas y gastos de los últimos seis meses' });\n    for (var v = 0; v <= eje.tope + eje.paso / 2; v += eje.paso) {\n      agregar(svg, el('line', { x1: izq, x2: W, y1: y(v), y2: y(v), stroke: 'var(--linea)', 'stroke-width': 1 }));\n      agregar(svg, el('text', { x: izq - 6, y: y(v) + 4, 'text-anchor': 'end' }, plataCorta(v)));\n    }\n    var lectura = el('p', { 'class': 'lectura', 'aria-live': 'polite' });\n    filas.forEach(function (r, i) {\n      var centro = izq + ancho * i + ancho / 2;\n      var elegido = r.mes === ver.mes;\n      agregar(svg, columna(centro - barra - 1, barra, y(r.entro), piso, 'var(--entra)', elegido));\n      agregar(svg, columna(centro + 1, barra, y(r.gasto), piso, 'var(--sale)', elegido));\n      agregar(svg, el('text', { x: centro, y: piso + 18, 'text-anchor': 'middle', 'class': elegido ? 'elegido' : null }, MESES[+r.mes.slice(5) - 1].slice(0, 3)));\n      var leer = function () { lectura.replaceChildren(el('b', {}, nombreMes(r.mes)), ': entró ' + plata(r.entro) + ', gastaste ' + plata(r.gasto) + '.'); };\n      var elegir = function () { ver.mes = r.mes; dibujar(); };\n      agregar(svg, el('rect', {\n        'class': 'banda', x: izq + ancho * i + 1, y: 1, width: ancho - 2, height: H - 2, rx: 8, tabindex: 0, role: 'button',\n        'aria-label': nombreMes(r.mes) + ', entró ' + plata(r.entro) + ', gastaste ' + plata(r.gasto),\n        al: { click: elegir, mouseenter: leer, focus: leer, keydown: function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); elegir(); } } },\n      }));\n      if (elegido) leer();\n    });\n    return el('section', { 'class': 'tarjeta' },\n      el('h2', {}, 'Mes a mes'),\n      el('div', { 'class': 'leyenda' },\n        el('span', {}, el('i', { 'class': 'punto entra' }), 'Entró'),\n        el('span', {}, el('i', { 'class': 'punto sale' }), 'Gastaste')),\n      svg, lectura);\n  }\n\n  function columna(x, ancho, y, piso, color, elegido) {\n    var alto = piso - y;\n    if (alto < 0.5) return null;\n    var r = Math.min(4, alto);\n    return el('path', {\n      d: 'M' + x + ' ' + piso + 'V' + (y + r) + 'q0 ' + -r + ' ' + r + ' ' + -r + 'h' + (ancho - 2 * r) + 'q' + r + ' 0 ' + r + ' ' + r + 'V' + piso + 'Z',\n      fill: color, opacity: elegido ? 1 : 0.55,\n    });\n  }\n\n  function tarjetaRubros(r) {\n    var lista = Object.keys(r.rubros).map(function (k) { return [k, r.rubros[k]]; })\n      .filter(function (p) { return p[1] > 0.5; }).sort(function (a, b) { return b[1] - a[1]; });\n    if (!lista.length) return null;\n    var total = lista.reduce(function (s, p) { return s + p[1]; }, 0);\n    return el('section', { 'class': 'tarjeta' },\n      el('h2', {}, 'En qué se fue'),\n      lista.map(function (p) {\n        return el('button', { 'class': 'rubro', al: { click: function () { ver.rubro = p[0]; ver.filtro = 'todo'; ver.texto = ''; ir('movimientos'); } } },\n          el('span', { 'class': 'linea' }, el('span', {}, p[0], el('span', { 'class': 'suave' }, '  ' + Math.round(p[1] / total * 100) + '%')), el('span', { 'class': 'num' }, plata(p[1]))),\n          el('span', { 'class': 'via' }, el('i', { style: 'width:' + p[1] / lista[0][1] * 100 + '%' })));\n      }));\n  }\n\n  function tarjetaDatos(r, actual, hoy) {\n    if (!r.cantidad && datos.estado.saldo === null) return null;\n    var filas = [];\n    var dato = function (nombre, valor, nota) { filas.push(el('li', {}, el('span', {}, nombre), el('span', {}, valor, nota && el('small', {}, nota)))); };\n    var dias = actual ? hoy : diasDelMes(ver.mes);\n    if (actual && ver.moneda === 'ARS' && datos.estado.saldo !== null) {\n      dato('Saldo en Mercado Pago', plata(datos.estado.saldo), 'al ' + (+datos.estado.saldoFecha.slice(8, 10)) + '/' + (+datos.estado.saldoFecha.slice(5, 7)) + ', ' + datos.estado.saldoFecha.slice(11, 16));\n    }\n    if (r.gasto > 0) {\n      dato('Gasto promedio por día', plata(r.gasto / dias));\n      if (actual && hoy >= 5 && hoy < diasDelMes(ver.mes)) dato('A este ritmo cerrás el mes en', plata(r.gasto / hoy * diasDelMes(ver.mes)), 'de gasto');\n    }\n    if (r.mayor) dato('Tu gasto más grande', plata(-r.mayor.monto), r.mayor.titulo);\n    var dia = Object.keys(r.dias).sort(function (a, b) { return r.dias[b] - r.dias[a]; })[0];\n    if (dia && r.dias[dia] > 0) dato('El día que más gastaste', nombreDia(dia), plata(r.dias[dia]));\n    if (r.entro > 0 && r.resultado > 0) dato('Ahorro del mes', Math.round(r.resultado / r.entro * 100) + '%', 'de lo que entró');\n    if (r.cantidad) dato('Movimientos', r.cantidad);\n    return el('section', { 'class': 'tarjeta' }, el('h2', {}, 'Otros números'), el('ul', { 'class': 'datos' }, filas));\n  }\n\n  function tarjetaTabla() {\n    var filas = [], total = { entro: 0, gasto: 0 }, desde = primerMes();\n    for (var mes = mesActual(), n = 0; n < 12 && mes >= desde; n++, mes = sumarMes(mes, -1)) {\n      var r = resumir(delMes(mes));\n      total.entro += r.entro; total.gasto += r.gasto;\n      filas.push([mes, r]);\n    }\n    if (filas.length < 2) return null;\n    var celda = function (n) { return el('td', { 'class': 'num' }, plata(Math.round(n)).replace(/(US)?\\$\\u00a0/, '').replace(/,00$/, '')); };\n    return el('section', { 'class': 'tarjeta' },\n      el('h2', {}, 'Total de los últimos ' + filas.length + ' meses'),\n      el('p', { 'class': 'suave chico', style: 'margin:-8px 0 12px' }, 'En ' + (ver.moneda === 'USD' ? 'dólares' : 'pesos') + ', sin centavos.'),\n      el('div', { style: 'overflow-x:auto' }, el('table', {},\n        el('thead', {}, el('tr', {}, ['Mes', 'Entró', 'Gastaste', 'Resultado'].map(function (t) { return el('th', { scope: 'col' }, t); }))),\n        el('tbody', {}, filas.map(function (f) {\n          return el('tr', {}, el('td', {}, mayuscula(MESES[+f[0].slice(5) - 1].slice(0, 3)) + ' ' + f[0].slice(2, 4)), celda(f[1].entro), celda(f[1].gasto), celda(f[1].resultado));\n        })),\n        el('tfoot', {}, el('tr', {}, el('td', {}, 'Total'), celda(total.entro), celda(total.gasto), celda(total.entro - total.gasto))))));\n  }\n\n  function sinAcentos(t) { return t.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase(); }\n\n  function vistaMovimientos() {\n    var lista = el('div', {});\n    var buscador = el('input', { 'class': 'buscar', type: 'search', placeholder: 'Buscar en ' + nombreMes(ver.mes).toLowerCase(), 'aria-label': 'Buscar movimientos', al: { input: function () { ver.texto = buscador.value; ver.limite = 150; llenar(); } } });\n    buscador.value = ver.texto;\n    var filtros = el('div', { 'class': 'filtros' });\n\n    function llenar() {\n      var texto = sinAcentos(ver.texto.trim());\n      var movs = delMes(ver.mes).filter(function (m) {\n        if (ver.rubro && m.categoria !== ver.rubro) return false;\n        if (ver.filtro === 'entro' && m.monto < 0) return false;\n        if (ver.filtro === 'salio' && m.monto > 0) return false;\n        return !texto || sinAcentos([m.titulo, m.detalle, m.categoria, m.nota, m.origen].join(' ')).indexOf(texto) >= 0;\n      }).sort(function (a, b) { return a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0; });\n\n      filtros.replaceChildren.apply(filtros, [['todo', 'Todo'], ['entro', 'Entró'], ['salio', 'Salió']].map(function (f) {\n        return el('button', { 'class': 'chip', 'aria-pressed': String(ver.filtro === f[0]), al: { click: function () { ver.filtro = f[0]; llenar(); } } }, f[1]);\n      }).concat(ver.rubro ? [el('button', { 'class': 'chip', 'aria-pressed': 'true', 'aria-label': 'Quitar el filtro ' + ver.rubro, al: { click: function () { ver.rubro = ''; llenar(); } } }, ver.rubro + '  ✕')] : []));\n\n      if (!movs.length) {\n        lista.replaceChildren(el('p', { 'class': 'vacio' }, texto || ver.rubro || ver.filtro !== 'todo' ? 'Nada coincide con esa búsqueda.' : 'No hay movimientos en ' + nombreMes(ver.mes).toLowerCase() + '.'));\n        return;\n      }\n      var partes = [], dia = '', grupo = null;\n      movs.slice(0, ver.limite).forEach(function (m) {\n        if (m.fecha.slice(0, 10) !== dia) {\n          dia = m.fecha.slice(0, 10);\n          grupo = el('div', { 'class': 'grupo' });\n          partes.push(el('h3', { 'class': 'dia', style: 'font-weight:500' }, nombreDia(dia)), grupo);\n        }\n        grupo.appendChild(el('button', { 'class': 'mov' + (m.clase === 'interno' ? ' interno' : ''), al: { click: function () { abrirMovimiento(m); } } },\n          el('span', { 'class': 'que' }, el('b', {}, m.titulo), el('small', {}, m.categoria + (m.origen !== 'Mercado Pago' ? ' · ' + m.origen : '') + (m.nota ? ' · ' + m.nota : ''))),\n          el('span', { 'class': 'cuanto num' }, (m.monto > 0 ? '+' : '') + plata(m.monto, m.moneda))));\n      });\n      if (movs.length > ver.limite) partes.push(el('button', { 'class': 'boton segundo', al: { click: function () { ver.limite += 150; llenar(); } } }, 'Ver más'));\n      lista.replaceChildren.apply(lista, partes);\n    }\n    llenar();\n    return [buscador, filtros, lista];\n  }\n\n  function vistaAjustes() {\n    var e = datos.estado, partes = [];\n    if (e.conectado && !e.claveMala) {\n      partes.push(el('section', { 'class': 'tarjeta' },\n        el('h2', {}, 'Mercado Pago'),\n        el('p', {}, 'Conectado' + (e.cuenta ? ' como ' + e.cuenta : '') + '.'),\n        el('p', { 'class': 'suave chico', style: 'margin-top:4px' }, 'Se actualiza solo cada unas horas y cuando abrís la app.'),\n        e.huecos.length > 0 && el('p', { 'class': 'chico', style: 'margin-top:10px' }, 'No pude traer: ' + e.huecos.map(function (m) { return nombreMes(m).toLowerCase(); }).join(', ') + '.'),\n        el('button', { 'class': 'boton segundo', al: { click: actualizar } }, e.huecos.length ? 'Actualizar y reintentar' : 'Actualizar ahora'),\n        el('button', { 'class': 'boton peligro', style: 'margin-top:4px', al: { click: desconectar } }, 'Desconectar')));\n    } else {\n      partes.push(formularioClave(e));\n    }\n    if (e.planilla) {\n      partes.push(el('section', { 'class': 'tarjeta' },\n        el('h2', {}, 'Tus datos'),\n        el('p', { 'class': 'suave' }, 'Están en una planilla de tu cuenta de Google. Mirala o descargala cuando quieras, pero no cambies el orden de las columnas.'),\n        el('a', { 'class': 'boton segundo', href: e.planilla, target: '_blank', rel: 'noopener' }, 'Abrir la planilla')));\n    }\n    return partes;\n  }\n\n  function formularioClave(e) {\n    var campo = el('input', { type: 'password', name: 'clave', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'APP_USR-…', required: true });\n    var boton = el('button', { 'class': 'boton', type: 'submit' }, 'Guardar y conectar');\n    return el('form', { 'class': 'tarjeta', al: { submit: function (ev) {\n      ev.preventDefault();\n      boton.disabled = true;\n      boton.textContent = 'Conectando…';\n      servidor('apiGuardarClave', campo.value).then(function (estado) {\n        campo.value = '';\n        datos.estado = estado;\n        ver.pagina = 'resumen';\n        avisar('Listo, Mercado Pago quedó conectado.');\n        return recargar();\n      }).catch(function (err) {\n        avisar(err.message);\n        boton.disabled = false;\n        boton.textContent = 'Guardar y conectar';\n      });\n    } } },\n      el('h2', {}, e.claveMala ? 'Cargá una clave nueva' : 'Conectar Mercado Pago'),\n      el('ol', { 'class': 'pasos' },\n        el('li', {}, 'Abrí ', el('a', { href: PANEL_MP, target: '_blank', rel: 'noopener' }, 'tus integraciones de Mercado Pago'), ' y entrá con tu cuenta.'),\n        el('li', {}, 'Creá una aplicación, o abrí la que ya tengas.'),\n        el('li', {}, 'En Credenciales de producción, copiá el Access Token.'),\n        el('li', {}, 'Pegalo acá abajo.')),\n      el('label', { 'class': 'campo' }, 'Access Token de producción', campo),\n      el('p', { 'class': 'suave chico', style: 'margin-top:10px' }, 'Queda guardado en tu cuenta de Google. No se lo mandes a nadie, tampoco por chat: con esa clave se puede operar tu cuenta.'),\n      boton);\n  }\n\n  /* -------------------------------------------------------------- Diálogos */\n\n  function abrir(titulo) {\n    var hoja = el('div', { 'class': 'hoja' },\n      el('div', { 'class': 'titulo' }, el('h2', {}, titulo),\n        el('button', { 'class': 'redondo', 'aria-label': 'Cerrar', type: 'button', al: { click: cerrar } },\n          el('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round' }, el('path', { d: 'M6 6l12 12M18 6L6 18' })))));\n    for (var i = 1; i < arguments.length; i++) agregar(hoja, arguments[i]);\n    $('dialogo').replaceChildren(hoja);\n    if (!$('dialogo').open) $('dialogo').showModal();\n  }\n  function cerrar() { $('dialogo').close(); }\n  $('dialogo').addEventListener('click', function (ev) { if (ev.target === $('dialogo')) cerrar(); });\n\n  function selector(opciones, elegida) {\n    var s = el('select', {}, opciones.map(function (o) { return el('option', { value: o }, o); }));\n    if (elegida) s.value = elegida;\n    return s;\n  }\n\n  function abrirMovimiento(m) {\n    var categoria = selector(datos.categorias[m.base].concat(datos.categorias.interno), m.categoria);\n    var nota = el('input', { type: 'text', maxlength: 140, placeholder: 'Opcional' });\n    nota.value = m.nota;\n    var siempre = el('input', { type: 'checkbox' });\n    var guardar = el('button', { 'class': 'boton', type: 'submit' }, 'Guardar');\n    abrir(m.titulo, el('form', { al: { submit: function (ev) {\n      ev.preventDefault();\n      enviar(guardar, 'apiEditar', { id: m.id, categoria: categoria.value, nota: nota.value, siempre: siempre.checked }, 'Guardado.');\n    } } },\n      el('p', { style: 'font-size:28px;font-weight:700;letter-spacing:-.02em' }, (m.monto > 0 ? '+' : '') + plata(m.monto, m.moneda, true)),\n      el('p', { 'class': 'suave chico' }, nombreDia(m.fecha) + (m.manual ? '' : ', ' + m.fecha.slice(11, 16)) + ' · ' + m.origen),\n      m.detalle && m.detalle !== m.titulo && el('p', { style: 'margin-top:8px;overflow-wrap:anywhere' }, m.detalle),\n      el('label', { 'class': 'campo' }, 'Categoría', categoria),\n      el('p', { 'class': 'suave chico', style: 'margin-top:6px' }, 'Si es plata que pasaste de una cuenta tuya a otra, elegí \"' + ENTRE_CUENTAS + '\" y no se cuenta.'),\n      el('label', { 'class': 'campo' }, 'Nota', nota),\n      !m.manual && el('label', { 'class': 'tilde' }, siempre, 'Usar esta categoría siempre para \"' + m.titulo + '\"'),\n      guardar,\n      m.manual && el('button', { 'class': 'boton peligro', type: 'button', style: 'margin-top:4px', al: { click: function (ev) { enviar(ev.currentTarget, 'apiBorrar', m.id, 'Borrado.'); } } }, 'Borrar')));\n  }\n\n  function abrirCarga() {\n    var clase = 'gasto';\n    var monto = el('input', { 'class': 'monto', type: 'text', inputmode: 'decimal', placeholder: '0', autocomplete: 'off', required: true });\n    var detalle = el('input', { type: 'text', maxlength: 140, placeholder: 'Por ejemplo, verdulería' });\n    var fecha = el('input', { type: 'date', max: datos.ahora.slice(0, 10), required: true });\n    fecha.value = datos.ahora.slice(0, 10);\n    var categoria = selector(datos.categorias.gasto);\n    var cuenta = selector(CUENTAS);\n    var moneda = selector(['Pesos', 'Dólares'], ver.moneda === 'USD' ? 'Dólares' : 'Pesos');\n    var guardar = el('button', { 'class': 'boton', type: 'submit' }, 'Guardar');\n    var botones = [['gasto', 'Gasto'], ['ingreso', 'Ingreso']].map(function (p) {\n      return el('button', { type: 'button', 'aria-pressed': String(p[0] === clase), al: { click: function () {\n        clase = p[0];\n        botones.forEach(function (b, i) { b.setAttribute('aria-pressed', String((i === 0) === (clase === 'gasto'))); });\n        categoria.replaceChildren.apply(categoria, datos.categorias[clase].map(function (o) { return el('option', { value: o }, o); }));\n      } } }, p[1]);\n    });\n    abrir('Cargar a mano', el('form', { al: { submit: function (ev) {\n      ev.preventDefault();\n      enviar(guardar, 'apiAgregar', {\n        clase: clase, monto: leerMonto(monto.value), detalle: detalle.value, fecha: fecha.value,\n        categoria: categoria.value, cuenta: cuenta.value, moneda: moneda.value === 'Dólares' ? 'USD' : 'ARS',\n      }, 'Guardado.');\n    } } },\n      el('div', { 'class': 'partido' }, botones),\n      el('label', { 'class': 'campo' }, 'Monto', monto),\n      el('div', { 'class': 'dos' }, el('label', { 'class': 'campo' }, 'Moneda', moneda), el('label', { 'class': 'campo' }, 'Cuenta', cuenta)),\n      el('label', { 'class': 'campo' }, 'Qué fue', detalle),\n      el('div', { 'class': 'dos' }, el('label', { 'class': 'campo' }, 'Categoría', categoria), el('label', { 'class': 'campo' }, 'Fecha', fecha)),\n      guardar));\n    monto.focus();\n  }\n\n  // 12.500 son doce mil quinientos; 12,5 y 12.50 llevan decimales.\n  function leerMonto(texto) {\n    var t = texto.replace(/[^\\d.,]/g, '');\n    var ultimo = Math.max(t.lastIndexOf('.'), t.lastIndexOf(','));\n    if (ultimo >= 0 && t.length - ultimo - 1 <= 2) return Number(t.slice(0, ultimo).replace(/[.,]/g, '') + '.' + (t.slice(ultimo + 1) || '0'));\n    return Number(t.replace(/[.,]/g, ''));\n  }\n\n  function enviar(boton, funcion, argumento, listo) {\n    boton.disabled = true;\n    servidor(funcion, argumento).then(function () {\n      cerrar();\n      avisar(listo);\n      return recargar();\n    }).catch(function (e) { boton.disabled = false; avisar(e.message); });\n  }\n\n  /* ----------------------------------------------------------- Actualizar */\n\n  function ir(pagina) {\n    ver.pagina = pagina;\n    dibujar();\n    if (faltaRecargar) recargar().catch(function (e) { avisar(e.message); });\n    window.scrollTo(0, 0);\n  }\n\n  function recargar() {\n    return servidor('apiDatos').then(function (d) {\n      datos = d;\n      faltaRecargar = false;\n      if (!ver.mes) ver.mes = mesActual();\n      dibujar();\n      seguir();\n    });\n  }\n\n  function actualizar() {\n    $('actualizar').disabled = true;\n    return servidor('apiActualizar').then(function (e) {\n      datos.estado = e;\n      return recargar();\n    }).catch(function (e) { $('actualizar').disabled = false; avisar(e.message); });\n  }\n\n  function desconectar() {\n    var boton = el('button', { 'class': 'boton', type: 'button', al: { click: function () { enviar(boton, 'apiDesconectar', undefined, 'Mercado Pago quedó desconectado.'); } } }, 'Sí, desconectar');\n    abrir('¿Desconectar Mercado Pago?',\n      el('p', { 'class': 'suave' }, 'La app olvida la clave y deja de actualizarse. Los movimientos que ya trajo quedan guardados.'),\n      boton,\n      el('button', { 'class': 'boton segundo', type: 'button', style: 'margin-top:10px', al: { click: cerrar } }, 'Cancelar'));\n  }\n\n  /** Mientras haya informes en camino, pregunta cada pocos segundos. */\n  function seguir() {\n    clearTimeout(reloj);\n    if (!datos.estado.trabajando || datos.estado.error) return;\n    reloj = setTimeout(function () {\n      if (document.hidden) { seguir(); return; }\n      servidor('apiAvanzar').then(function (e) {\n        var antes = datos.estado;\n        faltaRecargar = faltaRecargar || e.ultimaOk !== antes.ultimaOk || e.trabajando !== antes.trabajando || e.error !== antes.error;\n        datos.estado = e;\n        // Con un formulario a medio llenar no redibujo, para no pisarlo.\n        if (faltaRecargar && !$('dialogo').open && ver.pagina !== 'ajustes') return recargar();\n        seguir();\n      }).catch(function () { seguir(); });\n    }, 6000);\n  }\n\n  document.querySelectorAll('nav [data-ir]').forEach(function (b) {\n    b.addEventListener('click', function () { ver.rubro = ''; ir(b.dataset.ir); });\n  });\n  $('cargar').addEventListener('click', abrirCarga);\n  $('actualizar').addEventListener('click', actualizar);\n  $('antes').addEventListener('click', function () { ver.mes = sumarMes(ver.mes, -1); dibujar(); });\n  $('despues').addEventListener('click', function () { ver.mes = sumarMes(ver.mes, 1); dibujar(); });\n\n  function empezar() {\n    $('cargando').textContent = 'Abriendo tus cuentas…';\n    recargar().then(function () {\n      var e = datos.estado;\n      if (e.conectado && !e.claveMala && !e.trabajando && Date.now() - e.ultimaOk > 30 * 6e4) actualizar();\n    }).catch(function (e) {\n      $('cargando').replaceChildren(el('div', { style: 'text-align:center' }, el('p', {}, e.message),\n        el('button', { 'class': 'boton', al: { click: empezar } }, 'Probar de nuevo')));\n    });\n  }\n  empezar();\n})();\n<\/script>\n</body>\n</html>\n";
