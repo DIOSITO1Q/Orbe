@@ -820,13 +820,13 @@ function cruzarDevoluciones_(filas, vistas) {
     .forEach(d => {
       const elegida = d.v.categoria === ME_DEVOLVIERON;
       const cerca = compras.filter(c => c.v.moneda === d.v.moneda && c.resto >= d.monto * 0.98
-        && d.ms - c.ms >= -20 * MINUTO && d.ms - c.ms <= (elegida ? 3 : 1) * DIA);
+        && d.ms - c.ms >= -20 * MINUTO && d.ms - c.ms <= 3 * DIA);
       const igual = cerca.filter(c => Math.abs(c.total - d.monto) <= d.monto * 0.02)
         .sort((a, b) => Math.abs(d.ms - a.ms) - Math.abs(d.ms - b.ms))[0];
       const parte = cerca.filter(c => SE_COMPARTE.indexOf(c.v.categoria) >= 0 && (elegida
         || (c.total >= COMPRA_MINIMA_PARA_COMPARTIR && d.monto < PARTE_MAXIMA && d.monto <= c.total * 0.6
           // El primero que devuelve lo hace enseguida; los demás pueden tardar.
-          && (c.abierta || (d.ms - c.ms <= 3 * HORA && d.monto >= c.total * 0.05)))))
+          && d.ms - c.ms <= (c.abierta ? DIA : 3 * HORA) && (c.abierta || d.monto >= c.total * 0.05))))
         .sort((a, b) => b.total - a.total)[0];
       const compra = igual || parte;
       if (!compra) return;

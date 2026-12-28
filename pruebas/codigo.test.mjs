@@ -318,7 +318,7 @@ test('lo que te devuelven de una salida baja ese gasto', () => {
     ['2026-12-20T09:00:00', -400000, pagoDe('regular_payment', 'Universidad del Sur')],
     ['2026-12-20T10:00:00', 50000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
     ['2026-12-21T10:00:00', -80000.4, pagoDe('regular_payment', 'Edenor')],
-    ['2026-12-21T11:00:00', 80000, pagoDe('money_transfer'), { pagador: 'Carla Ruiz' }],
+    ['2026-12-22T12:00:00', 80000, pagoDe('money_transfer'), { pagador: 'Carla Ruiz' }],
   ]);
   const cena = app.uno(-90000);
   assert.deepEqual([cena.categoria, cena.devuelto], ['Comida y salidas', 59000]);
