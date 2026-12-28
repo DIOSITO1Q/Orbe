@@ -43,7 +43,8 @@ class Hoja {
   getLastRow() { return this.celdas.length; }
   getMaxRows() { return this.max; }
   insertRowsAfter(_, n) { this.max += n; }
-  deleteRow(n) { this.celdas.splice(n - 1, 1); this.max--; }
+  deleteRow(n) { this.deleteRows(n, 1); }
+  deleteRows(n, cuantas) { this.celdas.splice(n - 1, cuantas); this.max -= cuantas; }
   setFrozenRows() {}
 }
 
@@ -90,6 +91,7 @@ export class MercadoPago {
     }
     if (camino === base && metodo === 'post') {
       if (!this.config) return respuesta(404, { error: 'config_not_found' });
+      if (this.maximoALaVez && this.tareas.filter(t => t.status === 'pending').length >= this.maximoALaVez) return respuesta(429, { message: 'Too many reports' });
       const t = { id: 1000 + this.tareas.length, begin_date: cuerpo.begin_date, end_date: cuerpo.end_date, status: 'pending', consultas: 0, file_name: null };
       this.tareas.push(t);
       return respuesta(202, t);
@@ -101,7 +103,11 @@ export class MercadoPago {
       if (++t.consultas >= this.demora) { t.status = 'processed'; t.file_name = `orbe-${t.id}.csv`; }
       return respuesta(200, t);
     }
-    if (camino === base + '/list') return respuesta(200, this.tareas);
+    if (camino.startsWith(base + '/search?')) {
+      const q = new URLSearchParams(camino.split('?')[1]);
+      const results = this.tareas.filter(t => t.file_name && t.begin_date === q.get('begin_date') && t.end_date === q.get('end_date'));
+      return respuesta(200, { paging: {}, results: results.map(t => ({ ...t, status: 'enabled', begin_date: t.begin_date.replace('Z', '.000Z') })) });
+    }
     m = camino.match(/release_report\/orbe-(\d+)\.csv$/);
     if (m) return respuesta(200, this.archivo(this.tareas.find(x => x.id === Number(m[1]))));
     m = camino.match(/^\/v1\/payments\/(\d+)$/);
@@ -160,7 +166,7 @@ export function crearApp(mp, reloj = { ahora: Date.now() }) {
     ScriptApp: {
       getProjectTriggers: () => [...disparadores],
       deleteTrigger: t => disparadores.splice(disparadores.indexOf(t), 1),
-      newTrigger: f => ({ timeBased: () => ({ everyHours: () => ({ create: () => disparadores.push({ getHandlerFunction: () => f }) }) }) }),
+      newTrigger: f => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => disparadores.push({ getHandlerFunction: () => f }) }) }) }),
     },
     Utilities: { getUuid: randomUUID, sleep: ms => { reloj.ahora += ms; } },
   };

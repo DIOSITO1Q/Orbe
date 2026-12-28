@@ -53,3 +53,14 @@ pantalla principal**.
   cuentas de Google abiertas en Chrome. Probá entrando solo con la cuenta donde
   instalaste Orbe.
 - **"Mercado Pago rechazó la clave":** copiala de nuevo y cargala en Ajustes.
+
+## Actualizar Orbe a una versión nueva (PC)
+
+1. Abrí tu proyecto **Orbe** en <https://script.google.com>.
+2. Copiá otra vez el código (paso 1.2), borrá todo lo que hay en el proyecto, pegá
+   y guardá con Ctrl + S.
+3. Tocá **Implementar** y después **Gestionar implementaciones** (o "Administrar").
+4. Tocá el lápiz. En "Versión" elegí **Nueva versión** y tocá **Implementar**.
+
+La dirección, tus datos y la clave quedan igual. No crees una implementación
+nueva: eso te daría otra dirección.

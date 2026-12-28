@@ -365,7 +365,9 @@
           : el('button', { al: { click: actualizar } }, 'Probar ahora')));
     } else if (e.trabajando && e.total > 2) {
       lista.push(el('div', { 'class': 'cinta' },
-        el('p', {}, e.listos < e.total ? 'Trayendo tu historia de Mercado Pago: ' + e.listos + ' de ' + e.total + ' meses.' : 'Poniendo nombre a los pagos.'),
+        el('p', {}, e.listos < e.total
+          ? (e.listos ? 'Trayendo tu historia de Mercado Pago: ' + e.listos + ' de ' + e.total + ' meses.' : 'Mercado Pago está preparando tus movimientos' + (e.esperaDesde && Date.now() - e.esperaDesde > 9e4 ? ', desde hace ' + Math.round((Date.now() - e.esperaDesde) / 6e4) + ' min.' : '.'))
+          : 'Poniendo nombre a los pagos.'),
         el('div', { 'class': 'progreso' }, el('i', { style: 'width:' + Math.max(4, e.listos / e.total * 100) + '%' })),
         el('p', { 'class': 'chico suave', style: 'margin-top:8px' }, 'Podés cerrar la app. Sigue sola.')));
     }

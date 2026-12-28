@@ -169,7 +169,7 @@ test('desconectar a mitad de la carga no pierde los meses que faltaban', () => {
   const mp = new MercadoPago({ movimientos: ejemplo() });
   const app = conectada(mp);
   app.llamar('apiAvanzar');
-  assert.equal(app.llamar('apiDesconectar').datos.huecos.length, 11);
+  assert.equal(app.llamar('apiDesconectar').datos.huecos.length, 8);
   app.llamar('apiGuardarClave', CLAVE);
   assert.deepEqual(terminar(app).huecos, []);
   assert.equal(movs(app).length, ejemplo().length);
@@ -211,4 +211,52 @@ test('lee montos y fechas en los formatos posibles', () => {
   for (const f of ['2026-11-30T23:10:00.000-04:00', '2026-11-30T23:10:00-0400', '2026-12-01T03:10:00Z', '2026-12-01 00:10:00']) {
     assert.equal(mundo.fechaMs_(f), esperado, f);
   }
+});
+
+test('si solo deja pedir un informe por vez, se adapta y termina', () => {
+  const mp = Object.assign(new MercadoPago({ movimientos: ejemplo(), demora: 2 }), { maximoALaVez: 1 });
+  const app = conectada(mp);
+  assert.equal(terminar(app).error, '');
+  assert.equal(movs(app).length, ejemplo().length);
+});
+
+test('si la consulta no trae el nombre del archivo, lo encuentra por fechas', () => {
+  const mp = new MercadoPago({ movimientos: ejemplo() });
+  const reloj = { ahora: AHORA };
+  let vueltas = 0;
+  mp.fallar = (m, camino) => {
+    const id = camino.match(/\/task\/(\d+)$/)?.[1];
+    if (!id) return null;
+    const t = mp.tareas.find(x => x.id === Number(id));
+    t.status = 'processed'; t.file_name = `orbe-${t.id}.csv`;
+    return vueltas++ % 2 ? [200, { id: t.id, status: 'processed', file_name: null }] : [404, {}];
+  };
+  const app = conectada(mp, reloj);
+  assert.equal(terminar(app).error, '');
+  assert.equal(movs(app).length, ejemplo().length);
+});
+
+test('retoma lo que dejó pendiente la primera versión', () => {
+  const mp = new MercadoPago({ movimientos: ejemplo() });
+  const app = conectada(mp);
+  const e = JSON.parse(app.propiedades.ESTADO);
+  e.tarea = e.tareas[0]; e.cola = [...e.tareas.slice(1).map(({ desde, hasta }) => ({ desde, hasta })), ...e.cola];
+  delete e.tareas; delete e.aLaVez;
+  app.propiedades.ESTADO = JSON.stringify(e);
+  delete app.propiedades.FRECUENCIA;
+  app.llamar('apiDatos');
+  assert.equal(app.disparadores.length, 1);
+  assert.equal(terminar(app).error, '');
+  assert.equal(movs(app).length, ejemplo().length);
+});
+
+test('el registro cuenta lo que pasó, sin la clave y sin crecer para siempre', () => {
+  const mp = new MercadoPago({ movimientos: ejemplo() });
+  const app = conectada(mp);
+  terminar(app);
+  for (let i = 0; i < 700; i++) app.mundo.anotar_('=prueba ' + CLAVE);
+  const hoja = Object.values(app.libros)[0].hojas.Registro;
+  const textos = hoja.celdas.map(f => f[1]);
+  assert.ok(textos.length <= 302 && textos.length > 100);
+  assert.ok(textos.at(-1).startsWith('prueba') && !textos.join().includes(CLAVE));
 });

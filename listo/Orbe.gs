@@ -24,10 +24,14 @@ const DIAS_DE_REPASO = 5;
 const HORAS_ENTRE_ACTUALIZACIONES = 3;
 const MAX_INTENTOS = 3;
 const LOTE_DETALLES = 20;
+const INFORMES_A_LA_VEZ = 4;
+const MINUTOS_ENTRE_REVISIONES = 10;
+const RENGLONES_DE_REGISTRO = 300;
 
 const COLUMNAS = ['id', 'fecha', 'origen', 'moneda', 'monto', 'tipo', 'ref',
   'detalle', 'contraparte', 'operacion', 'detallado', 'categoria', 'nota'];
 const COLUMNAS_REGLAS = ['nombre', 'categoria'];
+const COLUMNAS_REGISTRO = ['fecha', 'que'];
 
 // Lo mínimo para que las cuentas den bien, y lo que suma información.
 const CAMPOS_BASICOS = ['DATE', 'SOURCE_ID', 'RECORD_TYPE', 'DESCRIPTION',
@@ -82,6 +86,8 @@ function doGet() {
 /** Todo lo que la página necesita para dibujarse. Va como texto JSON. */
 function apiDatos() {
   return responder_(() => {
+    // Quien venga de una versión anterior tiene otra frecuencia programada.
+    if (clave_() && propiedades_().getProperty('FRECUENCIA') !== String(MINUTOS_ENTRE_REVISIONES)) programarActualizacion_();
     const reglas = leerReglas_();
     return {
       ahora: isoLocal_(Date.now()),
@@ -125,7 +131,7 @@ function apiGuardarClave(clave) {
       estado.error = '';
       estado.cuenta = datos.nickname || datos.first_name || '';
       estado.columnas = columnas;
-      estado.tarea = null;
+      estado.tareas = [];
       estado.cola = [];
       encolarNuevos_(estado, Date.now());
       retomarHuecos_(estado);
@@ -145,9 +151,9 @@ function apiDesconectar() {
     borrarProgramacion_();
     const estado = leerEstado_();
     // Los meses de historia que faltaban quedan anotados para cuando vuelva a conectar.
-    const faltaban = estado.cola.concat(estado.tarea || []).filter(v => !v.reciente);
+    const faltaban = estado.cola.concat(estado.tareas).filter(v => !v.reciente);
     estado.huecos = estado.huecos.concat(faltaban.map(v => ({ desde: v.desde, hasta: v.hasta })));
-    estado.tarea = null;
+    estado.tareas = [];
     estado.cola = [];
     estado.error = '';
     estado.claveMala = false;
@@ -189,9 +195,9 @@ function apiAvanzar() {
   });
 }
 
-/** La ejecuta Google una vez por hora, aunque la app y la PC estén cerradas. */
+/** La ejecuta Google cada pocos minutos, aunque la app y la PC estén cerradas. */
 function actualizacionAutomatica() {
-  const limite = Date.now() + 2 * MINUTO;
+  const limite = Date.now() + 40 * 1000;
   const candado = LockService.getScriptLock();
   if (!candado.tryLock(1000)) return;
   try {
@@ -214,7 +220,8 @@ function actualizacionAutomatica() {
 
 function programarActualizacion_() {
   borrarProgramacion_();
-  ScriptApp.newTrigger('actualizacionAutomatica').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('actualizacionAutomatica').timeBased().everyMinutes(MINUTOS_ENTRE_REVISIONES).create();
+  propiedades_().setProperty('FRECUENCIA', String(MINUTOS_ENTRE_REVISIONES));
 }
 
 function borrarProgramacion_() {
@@ -259,22 +266,19 @@ function retomarHuecos_(estado) {
 }
 
 function trabajando_(estado) {
-  return !estado.claveMala && Boolean(estado.tarea || estado.cola.length || estado.sinDetalle > 0);
+  return !estado.claveMala && Boolean(estado.tareas.length || estado.cola.length || estado.sinDetalle > 0);
 }
 
 /**
- * Da un paso: baja el informe que esté listo, pide el siguiente y completa
+ * Da un paso: baja los informes que estén listos, pide los que siguen y completa
  * nombres. Devuelve true si algo cambió. Los errores quedan en estado.error.
  */
 function paso_(estado) {
   estado.error = '';
   let avanzo = false;
   try {
-    if (estado.tarea) avanzo = revisarTarea_(estado);
-    if (!estado.tarea && estado.cola.length) {
-      pedirInforme_(estado);
-      avanzo = true;
-    }
+    estado.tareas.slice().forEach(tarea => { if (revisarTarea_(estado, tarea)) avanzo = true; });
+    while (estado.cola.length && estado.tareas.length < estado.aLaVez && pedirInforme_(estado)) avanzo = true;
     if (estado.sinDetalle > 0) {
       completarDetalles_(estado);
       avanzo = true;
@@ -282,15 +286,25 @@ function paso_(estado) {
   } catch (e) {
     if (e.claveMala) estado.claveMala = true;
     estado.error = e.esAviso ? e.message : 'Algo falló al actualizar. Se vuelve a intentar solo en un rato.';
+    anotar_('Error: ' + (e.esAviso ? e.message : e.stack || e));
     if (!e.esAviso) console.error(e.stack || e);
   }
   return avanzo;
 }
 
+/** Pide el próximo informe. Devuelve false si por ahora no conviene pedir más. */
 function pedirInforme_(estado) {
   const ventana = estado.cola[0];
   const pedido = { begin_date: isoUTC_(ventana.desde), end_date: isoUTC_(ventana.hasta) };
   let r = pedirMP_('post', INFORME, pedido);
+  const tomado = () => r.codigo >= 200 && r.codigo < 300 && r.codigo !== 203 && r.json && r.json.id;
+
+  if (!tomado() && estado.tareas.length && r.codigo !== 401 && r.codigo !== 403) {
+    // Puede ser que no acepte varios a la vez: sigo cuando terminen los que están.
+    anotar_('No tomó otro informe a la vez (código ' + r.codigo + '). ' + resumenDeError_(r));
+    estado.aLaVez = estado.tareas.length;
+    return false;
+  }
   if (r.codigo === 400 || r.codigo === 404) {
     // Puede faltar la configuración del informe: la rehago y pruebo una vez más.
     estado.columnas = prepararInforme_(clave_());
@@ -298,62 +312,76 @@ function pedirInforme_(estado) {
   }
   if ([400, 404, 422].indexOf(r.codigo) >= 0 && !ventana.reciente) {
     // Un mes viejo que no se puede pedir no tiene que frenar a los demás.
+    anotar_('No se pudo pedir ' + nombreDeVentana_(ventana) + ' (código ' + r.codigo + '). ' + resumenDeError_(r));
     estado.huecos.push(estado.cola.shift());
-    return;
+    return true;
   }
   revisarRespuesta_(r, 'pedir los movimientos');
-  if (r.codigo === 203 || !r.json || !r.json.id) {
-    throw aviso_('Mercado Pago no tomó el pedido. Se vuelve a intentar solo.');
-  }
+  if (!tomado()) throw aviso_('Mercado Pago no tomó el pedido. Se vuelve a intentar solo.');
   estado.cola.shift();
-  estado.tarea = Object.assign({}, ventana, { id: r.json.id, pedida: Date.now() });
+  estado.tareas.push(Object.assign({}, ventana, { id: r.json.id, pedida: Date.now() }));
+  anotar_('Pedido ' + nombreDeVentana_(ventana) + ', informe ' + r.json.id);
+  return true;
 }
 
-function revisarTarea_(estado) {
-  const tarea = estado.tarea;
+function revisarTarea_(estado, tarea) {
   if (Date.now() - tarea.pedida > 3 * HORA) {
+    anotar_('Pasaron 3 horas sin respuesta por ' + nombreDeVentana_(tarea));
     reintentar_(estado, tarea);
     return true;
   }
   const r = pedirMP_('get', INFORME + '/task/' + tarea.id);
   if (r.codigo !== 404) revisarRespuesta_(r, 'consultar el informe');
-  let info = r.codigo === 404 ? null : r.json;
-  if (!info || (info.status === 'processed' && !info.file_name)) info = buscarEnLista_(tarea) || info;
-
-  if (info && info.status === 'processed' && info.file_name) {
-    const archivo = pedirMP_('get', INFORME + '/' + encodeURIComponent(info.file_name));
-    revisarRespuesta_(archivo, 'bajar el informe');
-    let informe;
-    try {
-      informe = leerInforme_(archivo.texto, estado.columnas);
-    } catch (e) {
-      abandonar_(estado, tarea);
-      throw e;
-    }
-    estado.sinDetalle += agregarMovimientos_(informe.movimientos);
-    if (tarea.reciente) {
-      estado.hasta = Math.max(estado.hasta || 0, tarea.hasta);
-      if (informe.saldo !== null) {
-        estado.saldo = informe.saldo;
-        estado.saldoFecha = isoLocal_(tarea.hasta);
-      }
-    }
-    estado.ultimaOk = Date.now();
-    estado.tarea = null;
-    return true;
+  const info = (r.codigo !== 404 && r.json) || {};
+  const situacion = String(info.status || 'sin datos, código ' + r.codigo);
+  if (tarea.situacion !== situacion) {
+    anotar_('Informe ' + tarea.id + ': ' + situacion);
+    tarea.situacion = situacion;
   }
-
-  if (info && (info.status === 'failed' || info.status === 'deleted')) {
+  if (/^(failed|deleted)$/.test(situacion)) {
     reintentar_(estado, tarea);
     return true;
   }
-  return false;
+  const enCamino = /^(pending|processing)$/.test(situacion);
+  // Si la consulta no da el nombre del archivo, lo busco entre los informes ya hechos.
+  const archivo = info.file_name || (enCamino && Date.now() - tarea.pedida < 2 * MINUTO ? '' : buscarArchivo_(tarea));
+  if (!archivo) return false;
+
+  const descarga = pedirMP_('get', INFORME + '/' + encodeURIComponent(archivo));
+  if (descarga.codigo === 404) return false;
+  revisarRespuesta_(descarga, 'bajar el informe');
+  let informe;
+  try {
+    informe = leerInforme_(descarga.texto, estado.columnas);
+  } catch (e) {
+    // El encabezado son nombres de columnas, sin datos personales.
+    anotar_('No entendí el informe ' + tarea.id + '. Encabezado: ' + descarga.texto.split('\n', 1)[0].slice(0, 400));
+    abandonar_(estado, tarea);
+    throw e;
+  }
+  quitar_(estado, tarea);
+  const agregados = agregarMovimientos_(informe.movimientos);
+  estado.sinDetalle += agregados.sinDetalle;
+  if (tarea.reciente) {
+    // Solo doy por visto hasta acá si no falta un tramo anterior.
+    const falta = estado.tareas.concat(estado.cola).some(v => v.reciente && v.desde < tarea.desde);
+    if (!falta) estado.hasta = Math.max(estado.hasta || 0, tarea.hasta);
+    if (informe.saldo !== null && tarea.hasta >= (estado.saldoMs || 0)) {
+      estado.saldo = informe.saldo;
+      estado.saldoMs = tarea.hasta;
+      estado.saldoFecha = isoLocal_(tarea.hasta);
+    }
+  }
+  estado.ultimaOk = Date.now();
+  anotar_('Listo ' + nombreDeVentana_(tarea) + ': ' + informe.renglones + ' renglones, '
+    + informe.movimientos.length + ' movimientos, ' + agregados.nuevos + ' nuevos');
+  return true;
 }
 
 function reintentar_(estado, tarea) {
   const intentos = (tarea.intentos || 1) + 1;
-  estado.tarea = null;
   if (intentos <= MAX_INTENTOS) {
+    quitar_(estado, tarea);
     estado.cola.unshift({ desde: tarea.desde, hasta: tarea.hasta, reciente: tarea.reciente, intentos: intentos });
     return;
   }
@@ -365,19 +393,38 @@ function reintentar_(estado, tarea) {
 
 /** Deja de insistir con una ventana, sin perder registro de lo que falta. */
 function abandonar_(estado, tarea) {
-  estado.tarea = null;
+  quitar_(estado, tarea);
   if (tarea.reciente) {
     // Lo que sigue se vuelve a pedir desde el mismo punto, así no queda un salto.
     estado.cola = estado.cola.filter(v => !v.reciente);
+    estado.tareas = estado.tareas.filter(v => !v.reciente);
   } else {
     estado.huecos.push({ desde: tarea.desde, hasta: tarea.hasta });
   }
 }
 
-function buscarEnLista_(tarea) {
-  const r = pedirMP_('get', INFORME + '/list');
-  if (r.codigo !== 200 || !Array.isArray(r.json)) return null;
-  return r.json.filter(i => String(i.id) === String(tarea.id))[0] || null;
+function quitar_(estado, tarea) {
+  estado.tareas = estado.tareas.filter(t => t.id !== tarea.id);
+}
+
+/** Busca un informe terminado que cubra exactamente el mismo período. */
+function buscarArchivo_(tarea) {
+  const desde = isoUTC_(tarea.desde);
+  const hasta = isoUTC_(tarea.hasta);
+  const r = pedirMP_('get', INFORME + '/search?limit=50&begin_date=' + desde + '&end_date=' + hasta);
+  if (r.codigo !== 200 || !r.json) return '';
+  const igual = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) < 1000;
+  const hallado = (r.json.results || []).filter(i => i.file_name && igual(i.begin_date, desde) && igual(i.end_date, hasta))[0];
+  return hallado ? hallado.file_name : '';
+}
+
+function nombreDeVentana_(v) {
+  return isoLocal_(v.desde).slice(0, 10) + ' a ' + isoLocal_(v.hasta).slice(0, 10);
+}
+
+function resumenDeError_(r) {
+  const j = r.json || {};
+  return String(j.message || j.error || '').slice(0, 200);
 }
 
 /**
@@ -467,7 +514,7 @@ function leerInforme_(texto, columnas) {
     throw aviso_('El informe vino como Excel. En Mercado Pago, cambiá el formato del informe a CSV.');
   }
   const filas = leerCsv_(texto);
-  if (!filas.length) return { movimientos: [], saldo: null };
+  if (!filas.length) return { movimientos: [], saldo: null, renglones: 0 };
   const lugar = ubicarColumnas_(filas[0], columnas || []);
 
   const vistos = {};
@@ -520,7 +567,7 @@ function leerInforme_(texto, columnas) {
   let saldo = null;
   if (ultimo) saldo = ultimo.saldo;
   else if (inicial !== null) saldo = redondear_(inicial + suma);
-  return { movimientos: movimientos, saldo: saldo };
+  return { movimientos: movimientos, saldo: saldo, renglones: filas.length - 1 };
 }
 
 /** Ubica cada campo por su nombre o, si el encabezado vino traducido, por su orden. */
@@ -799,11 +846,11 @@ function leerMovimientos_() {
   return leerHoja_('Movimientos', COLUMNAS);
 }
 
-/** Agrega los que faltan. Devuelve cuántos de los nuevos esperan su nombre. */
+/** Agrega los que faltan. Devuelve cuántos eran nuevos y cuántos esperan su nombre. */
 function agregarMovimientos_(movimientos) {
   const yaEstan = new Set(leerMovimientos_().map(m => m.id));
   const nuevos = movimientos.filter(m => !yaEstan.has(m.id));
-  if (!nuevos.length) return 0;
+  if (!nuevos.length) return { nuevos: 0, sinDetalle: 0 };
   const hoja = hoja_('Movimientos', COLUMNAS);
   const desde = hoja.getLastRow() + 1;
   const faltan = desde + nuevos.length - 1 - hoja.getMaxRows();
@@ -812,7 +859,23 @@ function agregarMovimientos_(movimientos) {
   // Como texto, para que la planilla no convierta fechas ni números de operación.
   rango.setNumberFormats(nuevos.map(() => COLUMNAS.map(c => (c === 'monto' ? '#,##0.00' : '@'))));
   rango.setValues(nuevos.map(m => COLUMNAS.map(c => m[c])));
-  return nuevos.filter(m => !m.detallado).length;
+  return { nuevos: nuevos.length, sinDetalle: nuevos.filter(m => !m.detallado).length };
+}
+
+/**
+ * Deja asentado qué fue pasando con Mercado Pago, para poder entender una falla.
+ * Va a la hoja "Registro" y nunca incluye la clave.
+ */
+function anotar_(que) {
+  try {
+    const hoja = hoja_('Registro', COLUMNAS_REGISTRO);
+    if (hoja.getLastRow() > RENGLONES_DE_REGISTRO) hoja.deleteRows(2, RENGLONES_DE_REGISTRO / 2);
+    const fila = hoja.getLastRow() + 1;
+    hoja.getRange(fila, 1, 1, 2).setNumberFormats([['@', '@']])
+      .setValues([[isoLocal_(Date.now()), String(que).replace(/APP_USR-[\w-]+/g, '(clave)').replace(/^=+/, '').slice(0, 600)]]);
+  } catch (e) {
+    console.error(e.stack || e);
+  }
 }
 
 function leerReglas_() {
@@ -841,10 +904,14 @@ function clave_() {
 
 function leerEstado_() {
   const vacio = {
-    cuenta: '', columnas: [], cola: [], tarea: null, total: 0, huecos: [], hasta: 0,
+    cuenta: '', columnas: [], cola: [], tareas: [], aLaVez: INFORMES_A_LA_VEZ, total: 0, huecos: [], hasta: 0,
     ultimaOk: 0, sinDetalle: 0, saldo: null, saldoFecha: '', error: '', claveMala: false,
   };
-  return Object.assign(vacio, comoJson_(propiedades_().getProperty('ESTADO') || '{}'));
+  const estado = Object.assign(vacio, comoJson_(propiedades_().getProperty('ESTADO') || '{}'));
+  // La primera versión pedía de a un informe.
+  if (estado.tarea) estado.tareas = [estado.tarea];
+  delete estado.tarea;
+  return estado;
 }
 
 function guardarEstado_(estado) {
@@ -854,7 +921,7 @@ function guardarEstado_(estado) {
 /** Lo que ve la página. La clave nunca sale de acá. */
 function estadoPublico_(estado) {
   const id = propiedades_().getProperty('PLANILLA');
-  const quedan = estado.cola.length + (estado.tarea ? 1 : 0);
+  const quedan = estado.cola.length + estado.tareas.length;
   return {
     conectado: Boolean(clave_()),
     claveMala: estado.claveMala,
@@ -862,6 +929,7 @@ function estadoPublico_(estado) {
     trabajando: Boolean(clave_()) && trabajando_(estado),
     listos: Math.max(0, estado.total - quedan),
     total: estado.total,
+    esperaDesde: estado.tareas.reduce((a, t) => Math.min(a, t.pedida), Infinity) || null,
     ultimaOk: estado.ultimaOk,
     error: estado.error,
     huecos: estado.huecos.map(h => isoLocal_(h.desde).slice(0, 7)),
@@ -1294,7 +1362,9 @@ const PAGINA_HTML = [
   "          : el('button', { al: { click: actualizar } }, 'Probar ahora')));",
   "    } else if (e.trabajando && e.total > 2) {",
   "      lista.push(el('div', { 'class': 'cinta' },",
-  "        el('p', {}, e.listos < e.total ? 'Trayendo tu historia de Mercado Pago: ' + e.listos + ' de ' + e.total + ' meses.' : 'Poniendo nombre a los pagos.'),",
+  "        el('p', {}, e.listos < e.total",
+  "          ? (e.listos ? 'Trayendo tu historia de Mercado Pago: ' + e.listos + ' de ' + e.total + ' meses.' : 'Mercado Pago está preparando tus movimientos' + (e.esperaDesde && Date.now() - e.esperaDesde > 9e4 ? ', desde hace ' + Math.round((Date.now() - e.esperaDesde) / 6e4) + ' min.' : '.'))",
+  "          : 'Poniendo nombre a los pagos.'),",
   "        el('div', { 'class': 'progreso' }, el('i', { style: 'width:' + Math.max(4, e.listos / e.total * 100) + '%' })),",
   "        el('p', { 'class': 'chico suave', style: 'margin-top:8px' }, 'Podés cerrar la app. Sigue sola.')));",
   "    }",
