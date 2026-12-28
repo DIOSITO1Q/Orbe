@@ -38,5 +38,10 @@ en Google. No va en este repositorio, que es público, ni en la planilla.
 - Una devolución de una compra baja el gasto: no suma como ingreso.
 - Las transferencias enviadas cuentan como gasto. Si fueron a otra cuenta propia,
   se marcan "Entre mis cuentas" y dejan de contar.
+- Mover plata a la reserva de Mercado Pago, o sacarla, no cuenta.
+- Una transferencia enviada de 200.000 o más, en múltiplos de 100.000, se toma como
+  préstamo: no es gasto, y lo que vuelve no es ingreso.
+- Si alguien transfiere su parte poco después de una compra, baja ese gasto.
+- Lo que se elige a mano siempre manda sobre lo automático.
 - Pesos y dólares van por separado, sin convertir.
 - El dinero apartado por Mercado Pago no cuenta hasta que se cobra.
