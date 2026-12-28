@@ -194,6 +194,7 @@
   var DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
   var CUENTAS = ['Efectivo', 'BBVA', 'ARQ (DolarApp)', 'Otra cuenta'];
   var ENTRE_CUENTAS = 'Entre mis cuentas';
+  var ME_DEVOLVIERON = 'Me devolvieron un gasto';
 
   var datos = null;
   var ver = { pagina: 'resumen', mes: '', moneda: 'ARS', filtro: 'todo', texto: '', rubro: '', limite: 150 };
@@ -291,17 +292,23 @@
     });
   }
 
+  function rubroDe(m) { return m.rubro || m.categoria; }
+  function costo(m) { return -m.monto - (m.devuelto || 0); }
+
   function resumir(lista) {
-    var r = { entro: 0, gasto: 0, cantidad: 0, rubros: {}, dias: {}, mayor: null };
+    var r = { entro: 0, gasto: 0, presto: 0, cobro: 0, cantidad: 0, rubros: {}, dias: {}, mayor: null };
     lista.forEach(function (m) {
       if (m.clase === 'interno') return;
       r.cantidad++;
+      if (m.clase === 'prestamo') { if (m.monto < 0) r.presto -= m.monto; else r.cobro += m.monto; return; }
       if (m.clase === 'ingreso') { r.entro += m.monto; return; }
       r.gasto -= m.monto;
-      r.rubros[m.categoria] = (r.rubros[m.categoria] || 0) - m.monto;
+      r.rubros[rubroDe(m)] = (r.rubros[rubroDe(m)] || 0) - m.monto;
+      // Lo que te devolvieron de una compra ya se descuenta en la compra misma.
+      if (m.rubro) return;
       var dia = m.fecha.slice(0, 10);
-      r.dias[dia] = (r.dias[dia] || 0) - m.monto;
-      if (m.monto < 0 && (!r.mayor || m.monto < r.mayor.monto)) r.mayor = m;
+      r.dias[dia] = (r.dias[dia] || 0) + costo(m);
+      if (m.monto < 0 && (!r.mayor || costo(m) > costo(r.mayor))) r.mayor = m;
     });
     r.resultado = r.entro - r.gasto;
     return r;
@@ -394,6 +401,7 @@
       tarjetaResultado(r, previo, conQue, actual),
       tarjetaMeses(),
       tarjetaRubros(r),
+      tarjetaPrestamos(r),
       tarjetaDatos(r, actual, hoy),
       tarjetaTabla(),
     ];
@@ -498,13 +506,32 @@
       .filter(function (p) { return p[1] > 0.5; }).sort(function (a, b) { return b[1] - a[1]; });
     if (!lista.length) return null;
     var total = lista.reduce(function (s, p) { return s + p[1]; }, 0);
+    var suelto = r.rubros[ME_DEVOLVIERON];
     return el('section', { 'class': 'tarjeta' },
       el('h2', {}, 'En qué se fue'),
       lista.map(function (p) {
         return el('button', { 'class': 'rubro', al: { click: function () { ver.rubro = p[0]; ver.filtro = 'todo'; ver.texto = ''; ir('movimientos'); } } },
           el('span', { 'class': 'linea' }, el('span', {}, p[0], el('span', { 'class': 'suave' }, '  ' + Math.round(p[1] / total * 100) + '%')), el('span', { 'class': 'num' }, plata(p[1]))),
           el('span', { 'class': 'via' }, el('i', { style: 'width:' + p[1] / lista[0][1] * 100 + '%' })));
-      }));
+      }),
+      suelto < 0 && el('p', { 'class': 'suave chico', style: 'margin-top:12px' }, 'Además te devolvieron ' + plata(-suelto) + ' de gastos. Ya está descontado del total.'));
+  }
+
+  function tarjetaPrestamos(r) {
+    var todos = datos.movimientos.filter(function (m) { return m.clase === 'prestamo' && m.moneda === ver.moneda; })
+      .sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; });
+    if (!todos.length) return null;
+    var t = resumir(todos), falta = t.presto - t.cobro;
+    var dato = function (nombre, valor) { return el('li', {}, el('span', {}, nombre), el('span', {}, plata(valor))); };
+    return el('section', { 'class': 'tarjeta' },
+      el('h2', {}, 'Préstamos'),
+      el('p', { 'class': 'suave chico', style: 'margin:-8px 0 8px' }, 'No cuentan como gasto ni como ingreso.'),
+      el('ul', { 'class': 'datos' },
+        dato('Prestaste este mes', r.presto),
+        dato('Te devolvieron este mes', r.cobro),
+        dato(falta >= 0 ? 'En total, falta que te devuelvan' : 'En total, te devolvieron de más', Math.abs(falta))),
+      el('h3', { 'class': 'dia', style: 'font-weight:500' }, 'Los últimos. Tocá uno si no fue un préstamo.'),
+      el('div', { 'class': 'grupo' }, todos.slice(0, 8).map(function (m) { return filaMovimiento(m, nombreDia(m.fecha)); })));
   }
 
   function tarjetaDatos(r, actual, hoy) {
@@ -513,13 +540,15 @@
     var dato = function (nombre, valor, nota) { filas.push(el('li', {}, el('span', {}, nombre), el('span', {}, valor, nota && el('small', {}, nota)))); };
     var dias = actual ? hoy : diasDelMes(ver.mes);
     if (actual && ver.moneda === 'ARS' && datos.estado.saldo !== null) {
-      dato('Saldo en Mercado Pago', plata(datos.estado.saldo), 'al ' + (+datos.estado.saldoFecha.slice(8, 10)) + '/' + (+datos.estado.saldoFecha.slice(5, 7)) + ', ' + datos.estado.saldoFecha.slice(11, 16));
+      var reserva = datos.movimientos.reduce(function (s, m) { return m.reserva ? s - m.monto : s; }, 0);
+      if (reserva > 0) dato('En tu reserva', plata(reserva));
+      dato('Saldo en Mercado Pago', plata(datos.estado.saldo), (reserva > 0 ? 'sin la reserva, ' : '') + 'al ' + (+datos.estado.saldoFecha.slice(8, 10)) + '/' + (+datos.estado.saldoFecha.slice(5, 7)) + ', ' + datos.estado.saldoFecha.slice(11, 16));
     }
     if (r.gasto > 0) {
       dato('Gasto promedio por día', plata(r.gasto / dias));
       if (actual && hoy >= 5 && hoy < diasDelMes(ver.mes)) dato('A este ritmo cerrás el mes en', plata(r.gasto / hoy * diasDelMes(ver.mes)), 'de gasto');
     }
-    if (r.mayor) dato('Tu gasto más grande', plata(-r.mayor.monto), r.mayor.titulo);
+    if (r.mayor) dato('Tu gasto más grande', plata(costo(r.mayor)), r.mayor.titulo);
     var dia = Object.keys(r.dias).sort(function (a, b) { return r.dias[b] - r.dias[a]; })[0];
     if (dia && r.dias[dia] > 0) dato('El día que más gastaste', nombreDia(dia), plata(r.dias[dia]));
     if (r.entro > 0 && r.resultado > 0) dato('Ahorro del mes', Math.round(r.resultado / r.entro * 100) + '%', 'de lo que entró');
@@ -549,6 +578,14 @@
 
   function sinAcentos(t) { return t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
 
+  function filaMovimiento(m, dia) {
+    var partes = [dia, m.devuelto && 'Te devolvieron ' + plata(m.devuelto, m.moneda),
+      m.compra ? 'Devolución de ' + m.compra : !dia && m.categoria, m.origen !== 'Mercado Pago' && m.origen, m.nota];
+    return el('button', { 'class': 'mov' + (m.clase === 'interno' || m.clase === 'prestamo' ? ' interno' : ''), al: { click: function () { abrirMovimiento(m); } } },
+      el('span', { 'class': 'que' }, el('b', {}, m.titulo), el('small', {}, partes.filter(Boolean).join(' · '))),
+      el('span', { 'class': 'cuanto num' }, (m.monto > 0 ? '+' : '') + plata(m.monto, m.moneda)));
+  }
+
   function vistaMovimientos() {
     var lista = el('div', {});
     var buscador = el('input', { 'class': 'buscar', type: 'search', placeholder: 'Buscar en ' + nombreMes(ver.mes).toLowerCase(), 'aria-label': 'Buscar movimientos', al: { input: function () { ver.texto = buscador.value; ver.limite = 150; llenar(); } } });
@@ -558,7 +595,8 @@
     function llenar() {
       var texto = sinAcentos(ver.texto.trim());
       var movs = delMes(ver.mes).filter(function (m) {
-        if (ver.rubro && m.categoria !== ver.rubro) return false;
+        if (m.fijo) return false;
+        if (ver.rubro && rubroDe(m) !== ver.rubro) return false;
         if (ver.filtro === 'entro' && m.monto < 0) return false;
         if (ver.filtro === 'salio' && m.monto > 0) return false;
         return !texto || sinAcentos([m.titulo, m.detalle, m.categoria, m.nota, m.origen].join(' ')).indexOf(texto) >= 0;
@@ -579,9 +617,7 @@
           grupo = el('div', { 'class': 'grupo' });
           partes.push(el('h3', { 'class': 'dia', style: 'font-weight:500' }, nombreDia(dia)), grupo);
         }
-        grupo.appendChild(el('button', { 'class': 'mov' + (m.clase === 'interno' ? ' interno' : ''), al: { click: function () { abrirMovimiento(m); } } },
-          el('span', { 'class': 'que' }, el('b', {}, m.titulo), el('small', {}, m.categoria + (m.origen !== 'Mercado Pago' ? ' · ' + m.origen : '') + (m.nota ? ' · ' + m.nota : ''))),
-          el('span', { 'class': 'cuanto num' }, (m.monto > 0 ? '+' : '') + plata(m.monto, m.moneda))));
+        grupo.appendChild(filaMovimiento(m));
       });
       if (movs.length > ver.limite) partes.push(el('button', { 'class': 'boton segundo', al: { click: function () { ver.limite += 150; llenar(); } } }, 'Ver más'));
       lista.replaceChildren.apply(lista, partes);
@@ -662,8 +698,23 @@
     return s;
   }
 
+  // Un gasto o un ingreso puede ser, en realidad, plata prestada o plata propia que cambió de lugar.
+  function opcionesDe(base, entra) {
+    var c = datos.categorias;
+    return c[base].concat(entra && base === 'ingreso' ? c.devolucion : [], c.prestamo, c.interno);
+  }
+
+  function explicar(m) {
+    if (m.fijo) return 'Mercado Pago aparta esta plata un momento antes de un pago. No se cuenta.';
+    if (m.reserva) return 'Es plata tuya que movés con tu reserva. No se cuenta como gasto ni como ingreso.';
+    if (m.compra) return 'Lo tomé como la devolución de ' + m.compra + ', así que baja ese gasto. Si no fue eso, cambiá la categoría.';
+    if (m.devuelto) return 'Te devolvieron ' + plata(m.devuelto, m.moneda) + '. Te terminó costando ' + plata(costo(m), m.moneda) + '.';
+    if (m.automatica && m.clase === 'prestamo') return 'Lo tomé como préstamo porque es una transferencia de un monto redondo. Si no lo fue, cambiá la categoría.';
+    return '';
+  }
+
   function abrirMovimiento(m) {
-    var categoria = selector(datos.categorias[m.base].concat(datos.categorias.interno), m.categoria);
+    var categoria = selector(opcionesDe(m.base, m.monto > 0), m.categoria);
     var nota = el('input', { type: 'text', maxlength: 140, placeholder: 'Opcional' });
     nota.value = m.nota;
     var siempre = el('input', { type: 'checkbox' });
@@ -675,10 +726,11 @@
       el('p', { style: 'font-size:28px;font-weight:700;letter-spacing:-.02em' }, (m.monto > 0 ? '+' : '') + plata(m.monto, m.moneda, true)),
       el('p', { 'class': 'suave chico' }, nombreDia(m.fecha) + (m.manual ? '' : ', ' + m.fecha.slice(11, 16)) + ' · ' + m.origen),
       m.detalle && m.detalle !== m.titulo && el('p', { style: 'margin-top:8px;overflow-wrap:anywhere' }, m.detalle),
-      el('label', { 'class': 'campo' }, 'Categoría', categoria),
-      el('p', { 'class': 'suave chico', style: 'margin-top:6px' }, 'Si es plata que pasaste de una cuenta tuya a otra, elegí "' + ENTRE_CUENTAS + '" y no se cuenta.'),
+      explicar(m) && el('p', { 'class': 'chico', style: 'margin-top:10px' }, explicar(m)),
+      !m.fijo && el('label', { 'class': 'campo' }, 'Categoría', categoria),
+      !m.fijo && el('p', { 'class': 'suave chico', style: 'margin-top:6px' }, '"' + datos.categorias.prestamo[0] + '" y "' + ENTRE_CUENTAS + '" no cuentan como gasto ni como ingreso.'),
       el('label', { 'class': 'campo' }, 'Nota', nota),
-      !m.manual && el('label', { 'class': 'tilde' }, siempre, 'Usar esta categoría siempre para "' + m.titulo + '"'),
+      !m.manual && m.conNombre && !m.fijo && el('label', { 'class': 'tilde' }, siempre, (m.monto > 0 ? 'Usar siempre para lo que llegue de "' : 'Usar siempre para lo que pagues a "') + m.titulo + '"'),
       guardar,
       m.manual && el('button', { 'class': 'boton peligro', type: 'button', style: 'margin-top:4px', al: { click: function (ev) { enviar(ev.currentTarget, 'apiBorrar', m.id, 'Borrado.'); } } }, 'Borrar')));
   }
@@ -689,7 +741,7 @@
     var detalle = el('input', { type: 'text', maxlength: 140, placeholder: 'Por ejemplo, verdulería' });
     var fecha = el('input', { type: 'date', max: datos.ahora.slice(0, 10), required: true });
     fecha.value = datos.ahora.slice(0, 10);
-    var categoria = selector(datos.categorias.gasto);
+    var categoria = selector(opcionesDe('gasto', false));
     var cuenta = selector(CUENTAS);
     var moneda = selector(['Pesos', 'Dólares'], ver.moneda === 'USD' ? 'Dólares' : 'Pesos');
     var guardar = el('button', { 'class': 'boton', type: 'submit' }, 'Guardar');
@@ -697,7 +749,7 @@
       return el('button', { type: 'button', 'aria-pressed': String(p[0] === clase), al: { click: function () {
         clase = p[0];
         botones.forEach(function (b, i) { b.setAttribute('aria-pressed', String((i === 0) === (clase === 'gasto'))); });
-        categoria.replaceChildren.apply(categoria, datos.categorias[clase].map(function (o) { return el('option', { value: o }, o); }));
+        categoria.replaceChildren.apply(categoria, opcionesDe(clase, clase === 'ingreso').map(function (o) { return el('option', { value: o }, o); }));
       } } }, p[1]);
     });
     abrir('Cargar a mano', el('form', { al: { submit: function (ev) {

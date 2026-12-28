@@ -260,3 +260,111 @@ test('el registro cuenta lo que pasó, sin la clave y sin crecer para siempre', 
   assert.ok(textos.length <= 302 && textos.length > 100);
   assert.ok(textos.at(-1).startsWith('prueba') && !textos.join().includes(CLAVE));
 });
+
+/* ------------------------------------------ Qué es un gasto y qué no */
+
+const pagoDe = (operacion, descripcion = 'Varios', otros = {}) => ({ description: descripcion, operation_type: operacion, ...otros });
+function conMovimientos(lista) {
+  const mp = new MercadoPago({ movimientos: lista.map(([cuando, monto, pago, otros], i) => ({ ms: ar(cuando), id: 70000 + i, tipo: 'payment', monto, pago, ...otros })) });
+  const app = conectada(mp);
+  terminar(app);
+  return Object.assign(app, { mp, uno: monto => movs(app).find(m => m.monto === monto) });
+}
+
+test('mover plata a la reserva no es un gasto, ni un ingreso cuando vuelve', () => {
+  const app = conMovimientos([
+    ['2026-12-05T10:00:00', -900000, pagoDe('partition_transfer', '')],
+    ['2026-12-07T10:00:00', 400000, pagoDe('partition_transfer', '')],
+  ]);
+  assert.deepEqual(movs(app).map(m => [m.clase, m.titulo, m.reserva]), [['interno', 'A tu reserva', true], ['interno', 'Volvió de tu reserva', true]]);
+});
+
+test('una transferencia grande y redonda es un préstamo, y se puede corregir', () => {
+  const app = conMovimientos([
+    ['2026-12-05T10:00:00', -600000, pagoDe('money_transfer')],
+    ['2026-12-06T10:00:00', -100000, pagoDe('money_transfer')],
+    ['2026-12-07T10:00:00', -230000, pagoDe('money_transfer')],
+    ['2026-12-08T10:00:00', -700000, pagoDe('regular_payment', 'Agencia de viajes')],
+    ['2026-12-09T10:00:00', 600000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+  ]);
+  assert.deepEqual([-600000, -100000, -230000, -700000, 600000].map(n => app.uno(n).clase), ['prestamo', 'gasto', 'gasto', 'gasto', 'ingreso']);
+  app.llamar('apiEditar', { id: app.uno(-600000).id, categoria: 'Transferencias', nota: '' });
+  app.llamar('apiEditar', { id: app.uno(600000).id, categoria: 'Préstamos a otros', nota: '' });
+  assert.equal(app.uno(-600000).clase, 'gasto');
+  assert.deepEqual([app.uno(600000).clase, app.uno(600000).automatica], ['prestamo', false]);
+});
+
+test('"siempre" vale para un solo sentido y sabe a quién le transferiste', () => {
+  const app = conMovimientos([
+    ['2026-12-01T10:00:00', 45000, pagoDe('money_transfer', 'Varios', { payer: { id: 811 }, collector_id: 1 }), { pagador: 'Ana Pérez' }],
+    ['2026-12-02T10:00:00', -31000, pagoDe('money_transfer', 'Varios', { payer: { id: 1 }, collector_id: 811 })],
+    ['2026-12-03T10:00:00', 46000, pagoDe('money_transfer', 'Varios', { payer: { id: 811 } }), { pagador: 'Ana Pérez' }],
+    ['2026-12-04T10:00:00', -32000, pagoDe('money_transfer', 'Varios', { collector_id: 999 })],
+  ]);
+  assert.equal(app.uno(-31000).titulo, 'Ana Pérez');
+  assert.equal(app.uno(-32000).titulo, 'Transferencia enviada');
+  app.llamar('apiEditar', { id: app.uno(45000).id, categoria: 'Préstamos a otros', nota: '', siempre: true });
+  assert.deepEqual([45000, 46000, -31000].map(n => app.uno(n).clase), ['prestamo', 'prestamo', 'gasto']);
+  app.llamar('apiEditar', { id: app.uno(-31000).id, categoria: 'Otros gastos', nota: '', siempre: true });
+  assert.deepEqual([app.uno(46000).categoria, app.uno(-31000).categoria], ['Préstamos a otros', 'Otros gastos']);
+});
+
+test('lo que te devuelven de una salida baja ese gasto', () => {
+  const app = conMovimientos([
+    ['2026-12-10T22:00:00', -90000, pagoDe('regular_payment', 'Parrilla El Ombú')],
+    ['2026-12-10T21:59:00', 30000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+    ['2026-12-11T12:00:00', 29000, pagoDe('money_transfer'), { pagador: 'Beto Gómez' }],
+    ['2026-12-15T12:00:00', 28000, pagoDe('money_transfer'), { pagador: 'Beto Gómez' }],
+    ['2026-12-20T09:00:00', -400000, pagoDe('regular_payment', 'Universidad del Sur')],
+    ['2026-12-20T10:00:00', 50000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+    ['2026-12-21T10:00:00', -80000.4, pagoDe('regular_payment', 'Edenor')],
+    ['2026-12-21T11:00:00', 80000, pagoDe('money_transfer'), { pagador: 'Carla Ruiz' }],
+  ]);
+  const cena = app.uno(-90000);
+  assert.deepEqual([cena.categoria, cena.devuelto], ['Comida y salidas', 59000]);
+  assert.deepEqual([30000, 29000].map(n => [app.uno(n).clase, app.uno(n).rubro, app.uno(n).compra]), Array(2).fill(['gasto', 'Comida y salidas', 'Parrilla El Ombú']));
+  // Días después, o junto a un gasto que no se comparte, es un ingreso como cualquiera.
+  assert.deepEqual([28000, 50000].map(n => app.uno(n).clase), ['ingreso', 'ingreso']);
+  assert.equal(app.uno(80000).rubro, 'Servicios y casa');
+  app.llamar('apiEditar', { id: app.uno(29000).id, categoria: 'Otros ingresos', nota: '' });
+  assert.deepEqual([app.uno(29000).clase, app.uno(-90000).devuelto], ['ingreso', 30000]);
+  app.llamar('apiEditar', { id: app.uno(28000).id, categoria: 'Me devolvieron un gasto', nota: '' });
+  assert.deepEqual([app.uno(28000).clase, app.uno(28000).rubro], ['gasto', undefined]);
+});
+
+test('no confunde rubros por pedacitos de palabras', () => {
+  const casos = { 'Microsoft*almacenamien': 'Suscripciones', 'Almacén Don Pepe': 'Supermercado', 'Www.ejemplo.edu.ar': 'Educación', DIA_TIENDA_9: 'Supermercado', Primevideo: 'Suscripciones', 'Uber Eats': 'Comida y salidas', 'Dlo*didi': 'Transporte' };
+  const app = conMovimientos(Object.keys(casos).map((n, i) => ['2026-12-05T10:00:00', -100 - i, pagoDe('regular_payment', n)]));
+  assert.deepEqual(Object.fromEntries(movs(app).map(m => [m.titulo, m.categoria])), casos);
+});
+
+test('una planilla de la versión anterior se pone al día sin perder lo corregido', () => {
+  const app = conMovimientos([
+    ['2026-12-01T10:00:00', 45000, pagoDe('money_transfer', 'Varios', { payer: { id: 811 } }), { pagador: 'Ana Pérez' }],
+    ['2026-12-02T10:00:00', -31000, pagoDe('money_transfer', 'Varios', { collector_id: 811 })],
+    ['2026-12-03T10:00:00', -300000, pagoDe('money_transfer')],
+    ['2026-12-04T10:00:00', -5000, pagoDe('regular_payment', 'Feria')],
+  ]);
+  movs(app);
+  const { Movimientos, Reglas } = Object.values(app.libros)[0].hojas;
+  Movimientos.celdas = Movimientos.celdas.map(f => f.slice(0, 13));
+  Movimientos.celdas[3][11] = 'Entre mis cuentas'; Movimientos.celdas[3][12] = 'Préstamo';
+  Reglas.celdas = [['nombre', 'categoria'], ['feria', 'Supermercado']];
+  delete app.propiedades.VERSION;
+  assert.equal(app.uno(-31000).titulo, 'Transferencia enviada');
+  assert.equal(terminar(app).error, '');
+  assert.equal(app.uno(-31000).titulo, 'Ana Pérez');
+  assert.deepEqual([app.uno(-300000).categoria, app.uno(-300000).nota, app.uno(-300000).automatica], ['Préstamos a otros', '', false]);
+  assert.equal(app.uno(-5000).categoria, 'Supermercado');
+  assert.equal(Movimientos.celdas[0][13], 'persona');
+  assert.equal(app.propiedades.VERSION, '3');
+  assert.deepEqual(app.mundo.errores, []);
+});
+
+test('avisa en el registro si los movimientos no cierran con el saldo', () => {
+  const { mundo } = crearApp(new MercadoPago());
+  const texto = fin => ['DATE;SOURCE_ID;RECORD_TYPE;DESCRIPTION;NET_CREDIT_AMOUNT;NET_DEBIT_AMOUNT;BALANCE_AMOUNT',
+    '2026-12-01T00:00:00.000-03:00;;initial_available_balance;;1000.00;0.00;', `2026-12-02T10:00:00.000-03:00;5;release;payment;0.00;200.00;${fin}`].join('\n');
+  assert.equal(mundo.leerInforme_(texto('800.00'), []).diferencia, 0);
+  assert.equal(mundo.leerInforme_(texto('750.00'), []).diferencia, -50);
+});

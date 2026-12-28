@@ -80,7 +80,7 @@ export class MercadoPago {
     if (forzada) return respuesta(...forzada);
     if (o.headers?.Authorization !== 'Bearer ' + CLAVE) return respuesta(401, { message: 'Invalid token' });
 
-    if (camino === '/users/me') return respuesta(200, { id: 55555555, nickname: 'LUCCA.DEMO', tags: ['normal'] });
+    if (camino === '/users/me') return respuesta(200, { id: 55555555, nickname: 'ORBE.DEMO', tags: ['normal'] });
     const base = '/v1/account/release_report';
     if (camino === base + '/config') {
       if (metodo === 'get') return this.config ? respuesta(200, this.config) : respuesta(404, { error: 'not_found' });

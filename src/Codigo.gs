@@ -27,10 +27,11 @@ const LOTE_DETALLES = 20;
 const INFORMES_A_LA_VEZ = 4;
 const MINUTOS_ENTRE_REVISIONES = 10;
 const RENGLONES_DE_REGISTRO = 300;
+const VERSION = '3';
 
 const COLUMNAS = ['id', 'fecha', 'origen', 'moneda', 'monto', 'tipo', 'ref',
-  'detalle', 'contraparte', 'operacion', 'detallado', 'categoria', 'nota'];
-const COLUMNAS_REGLAS = ['nombre', 'categoria'];
+  'detalle', 'contraparte', 'operacion', 'detallado', 'categoria', 'nota', 'persona'];
+const COLUMNAS_REGLAS = ['nombre', 'categoria', 'sentido'];
 const COLUMNAS_REGISTRO = ['fecha', 'que'];
 
 // Lo mínimo para que las cuentas den bien, y lo que suma información.
@@ -40,29 +41,50 @@ const CAMPOS_EXTRA = ['PAYMENT_METHOD', 'PAYER_NAME', 'STORE_NAME', 'BALANCE_AMO
   'PAYOUT_BANK_ACCOUNT_NUMBER', 'CURRENCY'];
 
 const ENTRE_CUENTAS = 'Entre mis cuentas';
+const PRESTAMOS = 'Préstamos a otros';
+const ME_DEVOLVIERON = 'Me devolvieron un gasto';
 const CATEGORIAS = {
-  gasto: ['Supermercado', 'Comida y salidas', 'Transporte', 'Servicios y casa', 'Suscripciones',
-    'Compras', 'Salud', 'Transferencias', 'Impuestos y comisiones', 'Préstamos y cuotas', 'Otros gastos'],
+  gasto: ['Supermercado', 'Comida y salidas', 'Transporte', 'Servicios y casa', 'Suscripciones', 'Compras',
+    'Salud', 'Educación', 'Juegos y apuestas', 'Transferencias', 'Impuestos y comisiones', 'Cuotas de créditos', 'Otros gastos'],
   ingreso: ['Sueldo', 'Ventas y cobros', 'Transferencias recibidas', 'Rendimientos', 'Otros ingresos'],
+  // Estas tres no son ni gasto ni ingreso: plata que vuelve, que prestás o que movés.
+  devolucion: [ME_DEVOLVIERON],
+  prestamo: [PRESTAMOS],
   interno: [ENTRE_CUENTAS],
 };
 
-// Palabras que delatan el rubro de un gasto. Se comparan sin acentos y en minúscula.
+// Una transferencia de 300.000 o 500.000 justos se toma como préstamo; se puede corregir.
+const PRESTAMO_MINIMO = 200000;
+const PRESTAMO_MULTIPLO = 100000;
+// Lo que se suele pagar entre varios y después cada uno devuelve su parte.
+const SE_COMPARTE = ['Supermercado', 'Comida y salidas', 'Transporte', 'Compras'];
+const COMPRA_MINIMA_PARA_COMPARTIR = 8000;
+const PARTE_MAXIMA = 100000;
+
+// Palabras que delatan el rubro de un gasto. Se comparan sin acentos, signos ni mayúsculas.
 const PALABRAS = [
-  ['Suscripciones', /netflix|spotify|youtube|disney|hbo|\bmax\b|prime video|amazon prime|icloud|apple\.com|google one|google play|playstation|xbox|steam|crunchyroll|paramount|chatgpt|openai|claude|anthropic|canva/],
-  ['Transporte', /\buber\b(?! ?eats)|cabify|\bdidi\b|\bsube\b|\bypf\b|\bshell\b|\baxion\b|\bpuma energy\b|peaje|autopista|estacionamiento|\btaxi\b|remis|aerolineas|flybondi|jetsmart|combustible/],
-  ['Supermercado', /supermercado|\bsuper\b|\bcoto\b|carrefour|\bjumbo\b|\bdisco\b|changomas|\bvea\b|dia tienda|tiendas? dia|la anonima|makro|\bmaxiconsumo\b|almacen|verduleria|carniceria|\bchino\b|autoservicio|despensa|panaderia/],
-  ['Comida y salidas', /pedidos ?ya|rappi|uber ?eats|mc ?donald|burger|mostaza|\bkfc\b|starbucks|\bcafe\b|cafeteria|restaurant|resto\b|parrilla|pizza|heladeria|\bbar\b|cerveceria|empanada|sushi|\bcine\b|cinemark|hoyts|showcase|ticketek|entrada|teatro/],
+  ['Suscripciones', /netflix|spotify|youtube|disney|\bhbo\b|\bmax\b|prime ?video|amazon prime|icloud|apple com|google one|google play|playstation|xbox|steam|crunchyroll|paramount|chatgpt|openai|claude|anthropic|canva|microsoft|elevenlabs/],
+  ['Transporte', /\buber\b(?! ?(eats|one))|cabify|\bdidi\b(?! ?food)|\bsube\b|\bypf\b|\bshell\b|\baxion\b|\bpuma energy\b|peaje|autopista|estacionamiento|\btaxi\b|remis|aerolineas|flybondi|jetsmart|combustible/],
+  ['Supermercado', /supermercado|\bsuper\b|\bcoto\b|carrefour|\bjumbo\b|\bdisco\b|changomas|\bvea\b|dia tienda|tiendas? dia|la anonima|makro|\bmaxiconsumo\b|\balmacen\b|verduleria|carniceria|\bchino\b|autoservicio|despensa|panaderia/],
+  ['Comida y salidas', /pedidos ?ya|rappi|uber ?eats|didi ?food|mc ?donald|burger|mostaza|\bkfc\b|starbucks|\bcafe\b|cafeteria|cantina|restaurant|resto\b|parrilla|pizza|heladeria|helados|persicco|freddo|\bgrido\b|\bbar\b|cerveceria|empanada|sushi|\bcine\b|cinemark|hoyts|showcase|ticketek|entrada|teatro/],
   ['Salud', /farmacia|farmacity|\bosde\b|swiss medical|galeno|medife|hospital|clinica|sanatorio|laboratorio|odontolog|dentista|optica|psicolog/],
-  ['Servicios y casa', /edenor|edesur|metrogas|naturgy|\baysa\b|telecom|personal flow|\bpersonal\b|movistar|\bclaro\b|telecentro|fibertel|internet|expensas|alquiler|recarga|\bluz\b|\bgas\b|camuzzi|\bepec\b|ferreteria|\beasy\b|sodimac/],
+  ['Educación', /\bedu\b|universidad|facultad|colegio|\bescuela\b|\binstituto\b|\bcursos?\b|udemy|coursera|platzi|coderhouse/],
+  ['Juegos y apuestas', /betano|bet365|betsson|\bbplay\b|codere|casino|bingo|loteria|quiniela/],
+  ['Servicios y casa', /edenor|edesur|metrogas|naturgy|\baysa\b|telecom|personal flow|\bpersonal\b|movistar|\bclaro\b|\bpack cl\b|telecentro|fibertel|internet|expensas|alquiler|recarga|\bluz\b|\bgas\b|camuzzi|\bepec\b|ferreteria|\beasy\b|sodimac/],
   ['Impuestos y comisiones', /\bafip\b|\barca\b|\barba\b|\bagip\b|impuesto|monotributo|patente|\babl\b|\brentas\b|comision/],
   ['Compras', /mercado ?libre|mercadolibre|\bzara\b|indumentaria|\bropa\b|zapat|fravega|garbarino|musimundo|tiendamia|shein|temu|aliexpress|amazon|libreria|kiosco/],
 ];
 
+const NOMBRES_OPERACION = {
+  partition_transfer: { ingreso: 'Volvió de tu reserva', gasto: 'A tu reserva' },
+  money_transfer: { ingreso: 'Transferencia recibida', gasto: 'Transferencia enviada' },
+  account_fund: { ingreso: 'Ingreso por transferencia' },
+};
 const NOMBRES_TIPO = {
   payment: { ingreso: 'Dinero recibido', gasto: 'Pago' },
   payout: { ingreso: 'Transferencia devuelta', gasto: 'Transferencia enviada' },
   refund: { ingreso: 'Devolución que hiciste', gasto: 'Devolución de una compra' },
+  asset_management: { ingreso: 'Rendimiento de tu dinero', gasto: 'Baja de tu dinero invertido' },
   asset_management_gain: { ingreso: 'Rendimiento de tu dinero' },
   asset_management_loss: { gasto: 'Baja de tu dinero invertido' },
   credit_payment: { gasto: 'Cuota de préstamo' },
@@ -88,10 +110,10 @@ function apiDatos() {
   return responder_(() => {
     // Quien venga de una versión anterior tiene otra frecuencia programada.
     if (clave_() && propiedades_().getProperty('FRECUENCIA') !== String(MINUTOS_ENTRE_REVISIONES)) programarActualizacion_();
-    const reglas = leerReglas_();
+    if (faltaPonerAlDia_()) conCandado_(ponerAlDia_);
     return {
       ahora: isoLocal_(Date.now()),
-      movimientos: leerMovimientos_().map(m => paraMostrar_(m, reglas)),
+      movimientos: mostrarTodos_(leerMovimientos_(), leerReglas_()),
       categorias: CATEGORIAS,
       estado: estadoPublico_(leerEstado_()),
     };
@@ -201,6 +223,7 @@ function actualizacionAutomatica() {
   const candado = LockService.getScriptLock();
   if (!candado.tryLock(1000)) return;
   try {
+    if (faltaPonerAlDia_()) ponerAlDia_();
     const estado = leerEstado_();
     if (!clave_() || estado.claveMala) return;
     if (!trabajando_(estado)) {
@@ -374,7 +397,9 @@ function revisarTarea_(estado, tarea) {
   }
   estado.ultimaOk = Date.now();
   anotar_('Listo ' + nombreDeVentana_(tarea) + ': ' + informe.renglones + ' renglones, '
-    + informe.movimientos.length + ' movimientos, ' + agregados.nuevos + ' nuevos');
+    + informe.movimientos.length + ' movimientos, ' + agregados.nuevos + ' nuevos'
+    + (informe.saldo === null ? '' : ', saldo ' + informe.saldo)
+    + (informe.diferencia ? ', no cierra por ' + informe.diferencia : ''));
   return true;
 }
 
@@ -514,7 +539,7 @@ function leerInforme_(texto, columnas) {
     throw aviso_('El informe vino como Excel. En Mercado Pago, cambiá el formato del informe a CSV.');
   }
   const filas = leerCsv_(texto);
-  if (!filas.length) return { movimientos: [], saldo: null, renglones: 0 };
+  if (!filas.length) return { movimientos: [], saldo: null, diferencia: null, renglones: 0 };
   const lugar = ubicarColumnas_(filas[0], columnas || []);
 
   const vistos = {};
@@ -561,13 +586,16 @@ function leerInforme_(texto, columnas) {
       detallado: /^(payment|refund)$/.test(tipo) && /^\d+$/.test(v('SOURCE_ID')) ? '' : 'si',
       categoria: '',
       nota: '',
+      persona: '',
     });
   });
 
   let saldo = null;
   if (ultimo) saldo = ultimo.saldo;
   else if (inicial !== null) saldo = redondear_(inicial + suma);
-  return { movimientos: movimientos, saldo: saldo, renglones: filas.length - 1 };
+  // El saldo inicial más todos los movimientos tiene que dar el saldo final.
+  const diferencia = ultimo && inicial !== null ? redondear_(ultimo.saldo - inicial - suma) : null;
+  return { movimientos: movimientos, saldo: saldo, diferencia: diferencia, renglones: filas.length - 1 };
 }
 
 /** Ubica cada campo por su nombre o, si el encabezado vino traducido, por su orden. */
@@ -652,6 +680,10 @@ function completarDetalles_(estado) {
     headers: { Authorization: 'Bearer ' + clave_() },
     muteHttpExceptions: true,
   })));
+  if (respuestas.some(x => x.getResponseCode() === 401)) {
+    estado.sinDetalle = pendientes.length;
+    revisarRespuesta_({ codigo: 401 }, 'ver los pagos');
+  }
   lote.forEach((i, n) => {
     const codigo = respuestas[n].getResponseCode();
     if (codigo === 429 || codigo >= 500) { estado.sinDetalle++; return; }
@@ -661,9 +693,11 @@ function completarDetalles_(estado) {
   });
 
   const desde = lote[0];
-  const campos = ['detalle', 'contraparte', 'operacion', 'detallado'];
-  const bloque = filas.slice(desde, lote[lote.length - 1] + 1).map(m => campos.map(c => m[c]));
-  hoja.getRange(desde + 2, COLUMNAS.indexOf('detalle') + 1, bloque.length, campos.length).setValues(bloque);
+  const tocadas = filas.slice(desde, lote[lote.length - 1] + 1);
+  [['detalle', 'contraparte', 'operacion', 'detallado'], ['persona']].forEach(campos => {
+    hoja.getRange(desde + 2, COLUMNAS.indexOf(campos[0]) + 1, tocadas.length, campos.length)
+      .setValues(tocadas.map(m => campos.map(c => m[c])));
+  });
 }
 
 function detalleDePago_(pago, m) {
@@ -673,30 +707,61 @@ function detalleDePago_(pago, m) {
   const otro = m.monto > 0
     ? (banco.payer || {}).account_holder_name || [pagador.first_name, pagador.last_name].filter(Boolean).join(' ')
     : (banco.collector || {}).account_holder_name || pago.statement_descriptor;
+  const operacion = textoSeguro_(pago.operation_type);
+  const descripcion = textoSeguro_(pago.description);
+  const bancoDeOrigen = m.monto > 0 && textoSeguro_((banco.payer || {}).long_name);
+  // Del que recibe, Mercado Pago da el número de cuenta pero no el nombre.
+  const persona = m.monto > 0 ? pagador.id : pago.collector_id || (pago.collector || {}).id;
   return {
-    detalle: textoSeguro_(pago.description) || m.detalle,
+    detalle: esGenerico_(descripcion) && bancoDeOrigen ? 'Desde ' + bancoDeOrigen : descripcion || m.detalle,
     contraparte: m.contraparte || textoSeguro_(otro),
-    operacion: textoSeguro_(pago.operation_type),
+    operacion: operacion,
+    persona: operacion === 'money_transfer' ? textoSeguro_(persona) : '',
   };
 }
 
 /* ------------------------------------------------- Clasificar y presentar */
 
+/** Prepara la lista completa: hay cosas que solo se entienden mirando varios movimientos juntos. */
+function mostrarTodos_(filas, reglas) {
+  const vistas = ponerNombres_(filas).map(m => paraMostrar_(m, reglas));
+  cruzarDevoluciones_(filas, vistas);
+  return vistas;
+}
+
+/** Si alguien te transfirió alguna vez, ya sé cómo se llama cuando le transferís vos. */
+function ponerNombres_(filas) {
+  const nombres = {};
+  filas.forEach(m => { if (m.persona && m.contraparte) nombres[m.persona] = m.contraparte; });
+  return filas.map(m => (m.contraparte || !nombres[m.persona] ? m : Object.assign({}, m, { contraparte: nombres[m.persona] })));
+}
+
 /**
- * "clase" dice en qué cuenta entra: ingreso, gasto o interno. Una devolución de
- * una compra es plata que vuelve: baja el gasto en vez de sumar como ingreso.
+ * "clase" dice en qué cuenta entra: ingreso, gasto, prestamo o interno. Solo las dos
+ * primeras cambian el resultado del mes. Una devolución de una compra es plata que
+ * vuelve: baja el gasto en vez de sumar como ingreso.
  */
 function paraMostrar_(m, reglas) {
-  const titulo = m.contraparte || (esGenerico_(m.detalle) ? '' : m.detalle);
+  const titulo = tituloPropio_(m);
   let base = m.monto > 0 ? 'ingreso' : 'gasto';
   if (/^(refund|mediation|dispute|chargeback)/.test(m.tipo)) base = m.monto > 0 ? 'gasto' : 'ingreso';
   if (/^(tax_|fee|shipping)/.test(m.tipo)) base = 'gasto';
-  let clase = /^(reserve|restriction)/.test(m.tipo) ? 'interno' : base;
 
-  let categoria = m.categoria || reglas[normalizar_(titulo)] || '';
-  if (categoria === ENTRE_CUENTAS) clase = 'interno';
-  else if (clase === 'interno') categoria = ENTRE_CUENTAS;
-  else if (CATEGORIAS[clase].indexOf(categoria) < 0) categoria = categoriaAutomatica_(m, clase, titulo);
+  // Mercado Pago aparta la plata un momento antes de cada pago: nunca es un gasto.
+  const apartado = /^(reserve|restriction)/.test(m.tipo);
+  const regla = reglas[claveDeRegla_(titulo, m.monto)] || reglas[claveDeRegla_(titulo, 0)];
+  let categoria = m.categoria || regla || '';
+  let nota = m.nota;
+  // Así se marcaban los préstamos antes de que tuvieran su propia categoría.
+  if (categoria === ENTRE_CUENTAS && nota === 'Préstamo') { categoria = PRESTAMOS; nota = ''; }
+  let clase = apartado ? '' : claseDe_(categoria, base, m.monto);
+  const automatica = !clase;
+  if (automatica) {
+    categoria = apartado || m.operacion === 'partition_transfer' ? ENTRE_CUENTAS
+      : pareceUnPrestamo_(m, base) ? PRESTAMOS
+      : categoriaAutomatica_(m, base, titulo);
+    clase = claseDe_(categoria, base, m.monto);
+  }
 
   return {
     id: m.id,
@@ -707,11 +772,69 @@ function paraMostrar_(m, reglas) {
     clase: clase,
     base: base,
     categoria: categoria,
-    titulo: titulo || (NOMBRES_TIPO[m.tipo] || {})[base] || nombreDeTipo_(m.tipo, base),
-    detalle: m.detalle,
-    nota: m.nota,
+    titulo: titulo || (NOMBRES_OPERACION[m.operacion] || {})[base] || (NOMBRES_TIPO[m.tipo] || {})[base] || nombreDeTipo_(m.tipo, base),
+    detalle: esGenerico_(m.detalle) ? '' : m.detalle,
+    nota: nota,
     manual: m.id.indexOf('m-') === 0,
+    automatica: automatica,
+    conNombre: Boolean(titulo),
+    fijo: apartado,
+    reserva: m.operacion === 'partition_transfer',
   };
+}
+
+function tituloPropio_(m) {
+  return m.contraparte || (esGenerico_(m.detalle) ? '' : m.detalle);
+}
+
+/** Vacío si esa categoría no vale para este movimiento. */
+function claseDe_(categoria, base, monto) {
+  if (categoria === ENTRE_CUENTAS) return 'interno';
+  if (categoria === PRESTAMOS) return 'prestamo';
+  if (categoria === ME_DEVOLVIERON) return monto > 0 ? 'gasto' : '';
+  return CATEGORIAS[base].indexOf(categoria) >= 0 ? base : '';
+}
+
+function pareceUnPrestamo_(m, base) {
+  return base === 'gasto' && m.moneda === 'ARS' && (m.operacion === 'money_transfer' || m.tipo === 'payout')
+    && -m.monto >= PRESTAMO_MINIMO && -m.monto % PRESTAMO_MULTIPLO === 0;
+}
+
+/**
+ * Cuando pagás algo entre varios y te transfieren su parte, eso no es un ingreso:
+ * baja lo que gastaste. Lo reconozco porque llega cerca de la compra y es el mismo
+ * monto o una parte. Lo que se eligió a mano manda siempre.
+ */
+function cruzarDevoluciones_(filas, vistas) {
+  const compras = [];
+  vistas.forEach((v, i) => {
+    if (v.clase === 'gasto' && v.monto < 0 && filas[i].tipo === 'payment' && /^(regular|recurring|pos)_payment$/.test(filas[i].operacion)) {
+      compras.push({ v: v, ms: fechaMs_(v.fecha), total: -v.monto, resto: -v.monto, abierta: false });
+    }
+  });
+  vistas
+    .map((v, i) => ({ v: v, m: filas[i], ms: fechaMs_(v.fecha), monto: v.monto }))
+    .filter(d => d.monto > 0 && (d.v.categoria === ME_DEVOLVIERON
+      || (d.v.automatica && d.v.clase === 'ingreso' && d.m.operacion === 'money_transfer' && d.v.conNombre)))
+    .sort((a, b) => a.ms - b.ms)
+    .forEach(d => {
+      const elegida = d.v.categoria === ME_DEVOLVIERON;
+      const cerca = compras.filter(c => c.v.moneda === d.v.moneda && c.resto >= d.monto * 0.98
+        && d.ms - c.ms >= -20 * MINUTO && d.ms - c.ms <= (elegida ? 3 : 1) * DIA);
+      const igual = cerca.filter(c => Math.abs(c.total - d.monto) <= d.monto * 0.02)
+        .sort((a, b) => Math.abs(d.ms - a.ms) - Math.abs(d.ms - b.ms))[0];
+      const parte = cerca.filter(c => SE_COMPARTE.indexOf(c.v.categoria) >= 0 && (elegida
+        || (c.total >= COMPRA_MINIMA_PARA_COMPARTIR && d.monto < PARTE_MAXIMA && d.monto <= c.total * 0.6
+          // El primero que devuelve lo hace enseguida; los demás pueden tardar.
+          && (c.abierta || (d.ms - c.ms <= 3 * HORA && d.monto >= c.total * 0.05)))))
+        .sort((a, b) => b.total - a.total)[0];
+      const compra = igual || parte;
+      if (!compra) return;
+      compra.abierta = true;
+      compra.resto -= d.monto;
+      compra.v.devuelto = redondear_((compra.v.devuelto || 0) + d.monto);
+      Object.assign(d.v, { clase: 'gasto', categoria: ME_DEVOLVIERON, rubro: compra.v.categoria, compra: compra.v.titulo });
+    });
 }
 
 function categoriaAutomatica_(m, clase, titulo) {
@@ -722,12 +845,12 @@ function categoriaAutomatica_(m, clase, titulo) {
     return m.tipo === 'payment' ? 'Transferencias recibidas' : 'Otros ingresos';
   }
   if (/^(tax_|fee)/.test(m.tipo)) return 'Impuestos y comisiones';
-  if (m.tipo === 'credit_payment') return 'Préstamos y cuotas';
+  if (m.tipo === 'credit_payment') return 'Cuotas de créditos';
   if (m.tipo === 'payout' || m.operacion === 'money_transfer') return 'Transferencias';
-  if (m.operacion === 'recurring_payment') return 'Suscripciones';
-  const texto = normalizar_([titulo, m.detalle].join(' '));
+  const texto = normalizar_([titulo, m.detalle].join(' ')).replace(/[^a-z0-9]+/g, ' ');
   for (const [categoria, patron] of PALABRAS) if (patron.test(texto)) return categoria;
-  return /^asset_management/.test(m.tipo) ? 'Otros gastos' : (m.tipo === 'payment' ? 'Compras' : 'Otros gastos');
+  if (m.operacion === 'recurring_payment') return 'Suscripciones';
+  return m.tipo === 'payment' ? 'Compras' : 'Otros gastos';
 }
 
 function nombreDeTipo_(tipo, clase) {
@@ -754,7 +877,7 @@ function apiAgregar(datos) {
     const ms = fechaMs_(String(d.fecha || ''));
     if (ms === null) throw aviso_('Elegí una fecha.');
     if (ms > Date.now() + DIA) throw aviso_('La fecha todavía no llegó.');
-    if (CATEGORIAS[clase].indexOf(d.categoria) < 0) throw aviso_('Elegí una categoría.');
+    if (!claseDe_(d.categoria, clase, clase === 'ingreso' ? 1 : -1)) throw aviso_('Elegí una categoría.');
     const m = {
       id: 'm-' + Utilities.getUuid(),
       fecha: isoLocal_(ms),
@@ -769,17 +892,18 @@ function apiAgregar(datos) {
       detallado: 'si',
       categoria: d.categoria,
       nota: '',
+      persona: '',
     };
     agregarMovimientos_([m]);
     return paraMostrar_(m, {});
   }));
 }
 
-/** Cambia la categoría o la nota. Con "siempre", vale para todo lo que tenga ese nombre. */
+/** Cambia la categoría o la nota. Con "siempre", vale para lo que venga de esa persona, o para lo que le mandes. */
 function apiEditar(datos) {
   return responder_(() => conCandado_(() => {
     const d = datos || {};
-    const validas = CATEGORIAS.gasto.concat(CATEGORIAS.ingreso, CATEGORIAS.interno);
+    const validas = [].concat.apply([], Object.keys(CATEGORIAS).map(k => CATEGORIAS[k]));
     if (validas.indexOf(d.categoria) < 0) throw aviso_('Elegí una categoría.');
     const filas = leerMovimientos_();
     const i = filas.findIndex(m => m.id === d.id);
@@ -789,8 +913,8 @@ function apiEditar(datos) {
     hoja_('Movimientos', COLUMNAS)
       .getRange(i + 2, COLUMNAS.indexOf('categoria') + 1, 1, 2)
       .setValues([[filas[i].categoria, filas[i].nota]]);
-    const nombre = normalizar_(filas[i].contraparte || (esGenerico_(filas[i].detalle) ? '' : filas[i].detalle));
-    if (d.siempre && nombre) guardarRegla_(nombre, d.categoria);
+    const titulo = tituloPropio_(ponerNombres_(filas)[i]);
+    if (d.siempre && titulo) guardarRegla_(titulo, filas[i].monto, d.categoria);
     return true;
   }));
 }
@@ -817,6 +941,7 @@ function planilla_() {
   }
   const nueva = SpreadsheetApp.create(NOMBRE_PLANILLA);
   propiedades_().setProperty('PLANILLA', nueva.getId());
+  propiedades_().setProperty('VERSION', VERSION);
   return nueva;
 }
 
@@ -878,18 +1003,52 @@ function anotar_(que) {
   }
 }
 
+/** Prestarle a alguien y que te devuelva son cosas distintas: cada regla vale para un sentido. */
+function claveDeRegla_(nombre, monto) {
+  return normalizar_(nombre) + '|' + (monto > 0 ? 'entra' : monto < 0 ? 'sale' : '');
+}
+
 function leerReglas_() {
   const reglas = {};
-  leerHoja_('Reglas', COLUMNAS_REGLAS).forEach(r => { reglas[r.nombre] = r.categoria; });
+  leerHoja_('Reglas', COLUMNAS_REGLAS).forEach(r => { if (r.nombre) reglas[r.nombre + '|' + r.sentido] = r.categoria; });
   return reglas;
 }
 
-function guardarRegla_(nombre, categoria) {
+function guardarRegla_(titulo, monto, categoria) {
   const hoja = hoja_('Reglas', COLUMNAS_REGLAS);
-  const i = leerHoja_('Reglas', COLUMNAS_REGLAS).findIndex(r => r.nombre === nombre);
+  const clave = claveDeRegla_(titulo, monto);
+  const i = leerHoja_('Reglas', COLUMNAS_REGLAS).findIndex(r => r.nombre + '|' + r.sentido === clave);
   const fila = i >= 0 ? i + 2 : hoja.getLastRow() + 1;
   if (fila > hoja.getMaxRows()) hoja.insertRowsAfter(hoja.getMaxRows(), 1);
-  hoja.getRange(fila, 1, 1, 2).setNumberFormats([['@', '@']]).setValues([[nombre, categoria]]);
+  const partes = clave.split('|');
+  const sentido = partes.pop();
+  hoja.getRange(fila, 1, 1, 3).setNumberFormats([['@', '@', '@']]).setValues([[partes.join('|'), categoria, sentido]]);
+}
+
+function faltaPonerAlDia_() {
+  const p = propiedades_();
+  return Boolean(p.getProperty('PLANILLA')) && p.getProperty('VERSION') !== VERSION;
+}
+
+/**
+ * Adapta la planilla de una versión anterior: agrega las columnas nuevas y vuelve a
+ * mirar las transferencias, para saber a quién fueron.
+ */
+function ponerAlDia_() {
+  const hoja = hoja_('Movimientos', COLUMNAS);
+  hoja.getRange(1, 1, 1, COLUMNAS.length).setValues([COLUMNAS]);
+  hoja_('Reglas', COLUMNAS_REGLAS).getRange(1, 1, 1, COLUMNAS_REGLAS.length).setValues([COLUMNAS_REGLAS]);
+  const filas = leerMovimientos_();
+  if (filas.length) {
+    filas.forEach(m => { if (!m.persona && /^(money_transfer|account_fund)$/.test(m.operacion)) m.detallado = ''; });
+    hoja.getRange(2, COLUMNAS.indexOf('persona') + 1, filas.length, 1).setNumberFormats(filas.map(() => ['@']));
+    hoja.getRange(2, COLUMNAS.indexOf('detallado') + 1, filas.length, 1).setValues(filas.map(m => [m.detallado]));
+  }
+  const estado = leerEstado_();
+  estado.sinDetalle = filas.filter(m => !m.detallado).length;
+  guardarEstado_(estado);
+  propiedades_().setProperty('VERSION', VERSION);
+  anotar_('Planilla al día con la versión ' + VERSION);
 }
 
 /* ------------------------------------------------------------------ Estado */

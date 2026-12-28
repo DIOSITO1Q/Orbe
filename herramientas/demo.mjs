@@ -35,6 +35,15 @@ export function movimientosDeEjemplo(ahora) {
     pago(dia(8), -entre(28000, 52000), 'Edenor');
     pago(dia(10), -entre(22000, 30000), 'Personal Flow');
     lista.push({ ms: dia(6), id: ++id, tipo: 'payout', monto: -(n === 4 ? 520000 : 240000), destino: '0000003100099887766554' });
+    if (n % 3 === 0) {
+      pago(dia(9, 11), -300000, 'Varios', 'money_transfer');
+      pago(dia(19, 11), 120000, 'Tomás Vega', 'money_transfer');
+      pago(dia(12, 22), -96000, 'Parrilla El Ombú');
+      pago(dia(12, 22.1), 32000, 'Julia Sosa', 'money_transfer');
+      pago(dia(12, 23), 32000, 'Tomás Vega', 'money_transfer');
+      pago(dia(20, 9), -400000, '', 'partition_transfer');
+      if (n) pago(dia(26, 9), 400000, '', 'partition_transfer');
+    }
     for (let d = 2; d < 28; d += 5) lista.push({ ms: dia(d, 3), id: ++id, tipo: 'asset_management_gain', monto: entre(300, 1900) });
   }
   return lista.filter(m => m.ms <= ahora).map(m => ({ ...m, monto: Math.round(m.monto * 100) / 100 }));
