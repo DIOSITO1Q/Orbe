@@ -92,6 +92,15 @@
   .rubro .via { display: block; height: 8px; margin-top: 5px; }
   .rubro .via i { display: block; height: 100%; min-width: 3px; background: var(--sale); border-radius: 0 4px 4px 0; }
 
+  .pregunta { padding: 12px 0; border-top: 1px solid var(--linea); }
+  .pregunta:last-child { padding-bottom: 0; }
+  .pregunta .linea { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; }
+  .pregunta .linea b { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .pregunta .linea .num { white-space: nowrap; flex: none; }
+  .pregunta .opciones { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .pregunta .chip { background: var(--hundido); box-shadow: none; }
+  .pregunta .chip:disabled { opacity: .5; }
+
   .datos { list-style: none; margin: 0; padding: 0; }
   .datos li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--linea); font-size: 15px; }
   .datos li:first-child { border-top: 0; padding-top: 0; }
@@ -342,7 +351,7 @@
     $('actualizar').hidden = !e.conectado;
     $('actualizar').disabled = false;
     $('actualizar').classList.toggle('girando', e.trabajando && !e.error);
-    $('estado').textContent = !e.conectado ? '' : e.trabajando && !e.error ? 'Actualizando…' : e.ultimaOk ? haceCuanto(e.ultimaOk) : '';
+    $('estado').textContent = !e.conectado ? '' : e.trabajando && !e.error ? 'Actualizando…' : e.hasta ? haceCuanto(e.hasta) : '';
     document.querySelectorAll('nav [data-ir]').forEach(function (b) {
       if (b.dataset.ir === ver.pagina) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
@@ -399,6 +408,7 @@
     var conQue = actual ? 'a esta altura de ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1] : 'en ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1];
     return [
       tarjetaResultado(r, previo, conQue, actual),
+      tarjetaPreguntas(),
       tarjetaMeses(),
       tarjetaRubros(r),
       tarjetaPrestamos(r),
@@ -517,6 +527,41 @@
       suelto < 0 && el('p', { 'class': 'suave chico', style: 'margin-top:12px' }, 'Además te devolvieron ' + plata(-suelto) + ' de gastos. Ya está descontado del total.'));
   }
 
+  /** Lo que solo puede saber quien movió la plata. Se contesta con un toque. */
+  function tarjetaPreguntas() {
+    var dudas = datos.movimientos.filter(function (m) { return m.dudosa && m.moneda === ver.moneda; })
+      .sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; });
+    if (!dudas.length) return null;
+    return el('section', { 'class': 'tarjeta' },
+      el('h2', {}, '¿Qué fueron estos movimientos?'),
+      el('p', { 'class': 'suave chico', style: 'margin:-8px 0 4px' }, 'Mercado Pago no lo dice. Contestá una vez y queda guardado.'),
+      dudas.slice(0, 3).map(function (m) { return pregunta(m, dudas); }),
+      dudas.length > 3 && el('p', { 'class': 'suave chico', style: 'margin-top:12px' }, dudas.length === 4 ? 'Queda 1 más.' : 'Quedan ' + (dudas.length - 3) + ' más.'));
+  }
+
+  function pregunta(m, dudas) {
+    var c = datos.categorias, entra = m.monto > 0;
+    var iguales = !m.conNombre ? 0 : dudas.filter(function (o) { return o.titulo === m.titulo && (o.monto > 0) === entra; }).length - 1;
+    var todas = el('input', { type: 'checkbox' });
+    var opciones = entra
+      ? [['Mi sueldo', 'Sueldo'], ['Me devolvieron un préstamo', c.prestamo[0]], ['Era plata mía', ENTRE_CUENTAS], ['Otro ingreso', 'Transferencias recibidas']]
+      : [['Un gasto', 'Transferencias'], ['Un préstamo', c.prestamo[0]], ['Me la pasé a otra cuenta', ENTRE_CUENTAS]];
+    var botones = opciones.map(function (o) {
+      return el('button', { 'class': 'chip', al: { click: function () {
+        botones.forEach(function (b) { b.disabled = true; });
+        servidor('apiEditar', { id: m.id, categoria: o[1], nota: m.nota, siempre: todas.checked }).then(function () {
+          avisar('Guardado.');
+          return recargar();
+        }).catch(function (e) { botones.forEach(function (b) { b.disabled = false; }); avisar(e.message); });
+      } } }, o[0]);
+    });
+    return el('div', { 'class': 'pregunta' },
+      el('div', { 'class': 'linea' }, el('b', {}, m.titulo), el('b', { 'class': 'num' }, (entra ? '+' : '') + plata(m.monto, m.moneda))),
+      el('p', { 'class': 'suave chico' }, nombreDia(m.fecha) + ', ' + m.fecha.slice(11, 16) + (m.detalle && m.detalle !== m.titulo ? ' · ' + m.detalle : '')),
+      iguales > 0 && el('label', { 'class': 'tilde' }, todas, entra ? 'Igual para todo lo que llegue de ahí' : 'Igual para todo lo que mande ahí'),
+      el('div', { 'class': 'opciones' }, botones));
+  }
+
   function tarjetaPrestamos(r) {
     var todos = datos.movimientos.filter(function (m) { return m.clase === 'prestamo' && m.moneda === ver.moneda; })
       .sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; });
@@ -529,7 +574,8 @@
       el('ul', { 'class': 'datos' },
         dato('Prestaste este mes', r.presto),
         dato('Te devolvieron este mes', r.cobro),
-        dato(falta >= 0 ? 'En total, falta que te devuelvan' : 'En total, te devolvieron de más', Math.abs(falta))),
+        falta >= 0 && dato('En total, falta que te devuelvan', falta)),
+      falta < 0 && el('p', { 'class': 'suave chico', style: 'margin-top:10px' }, 'Desde ' + nombreMes(primerMes()).toLowerCase() + ' te devolvieron ' + plata(-falta) + ' más de lo que figura prestado. Pueden ser préstamos anteriores.'),
       el('h3', { 'class': 'dia', style: 'font-weight:500' }, 'Los últimos. Tocá uno si no fue un préstamo.'),
       el('div', { 'class': 'grupo' }, todos.slice(0, 8).map(function (m) { return filaMovimiento(m, nombreDia(m.fecha)); })));
   }
@@ -595,7 +641,6 @@
     function llenar() {
       var texto = sinAcentos(ver.texto.trim());
       var movs = delMes(ver.mes).filter(function (m) {
-        if (m.fijo) return false;
         if (ver.rubro && rubroDe(m) !== ver.rubro) return false;
         if (ver.filtro === 'entro' && m.monto < 0) return false;
         if (ver.filtro === 'salio' && m.monto > 0) return false;
@@ -705,8 +750,8 @@
   }
 
   function explicar(m) {
-    if (m.fijo) return 'Mercado Pago aparta esta plata un momento antes de un pago. No se cuenta.';
     if (m.reserva) return 'Es plata tuya que movés con tu reserva. No se cuenta como gasto ni como ingreso.';
+    if (m.aprendida) return 'Le puse "' + m.categoria + '" porque así marcaste otros depósitos parecidos.';
     if (m.compra) return 'Lo tomé como la devolución de ' + m.compra + ', así que baja ese gasto. Si no fue eso, cambiá la categoría.';
     if (m.devuelto) return 'Te devolvieron ' + plata(m.devuelto, m.moneda) + '. Te terminó costando ' + plata(costo(m), m.moneda) + '.';
     if (m.automatica && m.clase === 'prestamo') return 'Lo tomé como préstamo porque es una transferencia de un monto redondo. Si no lo fue, cambiá la categoría.';
@@ -727,10 +772,10 @@
       el('p', { 'class': 'suave chico' }, nombreDia(m.fecha) + (m.manual ? '' : ', ' + m.fecha.slice(11, 16)) + ' · ' + m.origen),
       m.detalle && m.detalle !== m.titulo && el('p', { style: 'margin-top:8px;overflow-wrap:anywhere' }, m.detalle),
       explicar(m) && el('p', { 'class': 'chico', style: 'margin-top:10px' }, explicar(m)),
-      !m.fijo && el('label', { 'class': 'campo' }, 'Categoría', categoria),
-      !m.fijo && el('p', { 'class': 'suave chico', style: 'margin-top:6px' }, '"' + datos.categorias.prestamo[0] + '" y "' + ENTRE_CUENTAS + '" no cuentan como gasto ni como ingreso.'),
+      el('label', { 'class': 'campo' }, 'Categoría', categoria),
+      el('p', { 'class': 'suave chico', style: 'margin-top:6px' }, '"' + datos.categorias.prestamo[0] + '" y "' + ENTRE_CUENTAS + '" no cuentan como gasto ni como ingreso.'),
       el('label', { 'class': 'campo' }, 'Nota', nota),
-      !m.manual && m.conNombre && !m.fijo && el('label', { 'class': 'tilde' }, siempre, (m.monto > 0 ? 'Usar siempre para lo que llegue de "' : 'Usar siempre para lo que pagues a "') + m.titulo + '"'),
+      !m.manual && m.conNombre && el('label', { 'class': 'tilde' }, siempre, (m.monto > 0 ? 'Usar siempre para lo que llegue de "' : 'Usar siempre para lo que pagues a "') + m.titulo + '"'),
       guardar,
       m.manual && el('button', { 'class': 'boton peligro', type: 'button', style: 'margin-top:4px', al: { click: function (ev) { enviar(ev.currentTarget, 'apiBorrar', m.id, 'Borrado.'); } } }, 'Borrar')));
   }
@@ -849,7 +894,7 @@
     $('cargando').textContent = 'Abriendo tus cuentas…';
     recargar().then(function () {
       var e = datos.estado;
-      if (e.conectado && !e.claveMala && !e.trabajando && Date.now() - e.ultimaOk > 30 * 6e4) actualizar();
+      if (e.conectado && !e.claveMala && Date.now() - e.ultimoPedido > 30 * 6e4) actualizar();
     }).catch(function (e) {
       $('cargando').replaceChildren(el('div', { style: 'text-align:center' }, el('p', {}, e.message),
         el('button', { 'class': 'boton', al: { click: empezar } }, 'Probar de nuevo')));

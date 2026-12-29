@@ -42,6 +42,10 @@ en Google. No va en este repositorio, que es público, ni en la planilla.
 - Una transferencia enviada de 200.000 o más, en múltiplos de 100.000, se toma como
   préstamo: no es gasto, y lo que vuelve no es ingreso.
 - Si alguien transfiere su parte poco después de una compra, baja ese gasto.
+- Los depósitos de un banco pueden venir sin nombre: siguen la categoría que ya se
+  eligió para otros de la misma cuenta o, si no se sabe la cuenta, de un monto parecido.
+- Las transferencias grandes que no se explican solas aparecen como preguntas en el
+  Resumen, para contestar con un toque.
 - Lo que se elige a mano siempre manda sobre lo automático.
 - Pesos y dólares van por separado, sin convertir.
 - El dinero apartado por Mercado Pago no cuenta hasta que se cobra.

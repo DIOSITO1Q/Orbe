@@ -26,7 +26,11 @@ function conectada(mp, reloj = { ahora: AHORA }) {
   assert.equal(r.ok, true, r.mensaje);
   return app;
 }
-const movs = app => app.llamar('apiDatos').datos.movimientos;
+// Con lo apartado incluido, que la página no recibe.
+const movs = app => {
+  app.llamar('apiDatos');
+  return structuredClone(app.mundo.mostrarTodos_(app.mundo.leerMovimientos_(), app.mundo.leerReglas_()));
+};
 const suma = (lista, clase) => Math.round(lista.filter(m => m.clase === clase).reduce((s, m) => s + m.monto, 0) * 100) / 100;
 
 test('trae 12 meses, una sola vez cada movimiento, y calcula el saldo', () => {
@@ -357,7 +361,7 @@ test('una planilla de la versión anterior se pone al día sin perder lo corregi
   assert.deepEqual([app.uno(-300000).categoria, app.uno(-300000).nota, app.uno(-300000).automatica], ['Préstamos a otros', '', false]);
   assert.equal(app.uno(-5000).categoria, 'Supermercado');
   assert.equal(Movimientos.celdas[0][13], 'persona');
-  assert.equal(app.propiedades.VERSION, '3');
+  assert.equal(app.propiedades.VERSION, '4');
   assert.deepEqual(app.mundo.errores, []);
 });
 
@@ -367,4 +371,76 @@ test('avisa en el registro si los movimientos no cierran con el saldo', () => {
     '2026-12-01T00:00:00.000-03:00;;initial_available_balance;;1000.00;0.00;', `2026-12-02T10:00:00.000-03:00;5;release;payment;0.00;200.00;${fin}`].join('\n');
   assert.equal(mundo.leerInforme_(texto('800.00'), []).diferencia, 0);
   assert.equal(mundo.leerInforme_(texto('750.00'), []).diferencia, -50);
+});
+
+test('la página no recibe lo que Mercado Pago aparta antes de cada pago', () => {
+  const app = conectada(new MercadoPago({ movimientos: ejemplo() }));
+  terminar(app);
+  assert.equal(movs(app).filter(m => m.fijo).length, 2);
+  assert.equal(app.llamar('apiDatos').datos.movimientos.length, ejemplo().length - 2);
+});
+
+const deposito = (cuenta, otros = {}) => pagoDe('account_fund', 'Bank Transfer', { payer: { id: 1, identification: { number: '20301112223' } }, point_of_interaction: { transaction_data: { bank_info: { payer: { account_id: cuenta } } } }, ...otros });
+
+test('los depósitos de una misma cuenta siguen lo que se eligió para otros', () => {
+  const mp = new MercadoPago({ movimientos: [
+    ['2026-10-02T10:00:00', 300000, '444'], ['2026-10-09T10:00:00', 310000, '444'], ['2026-10-16T10:00:00', 420000, '444'], ['2026-10-17T10:00:00', 300001, '555'],
+  ].map(([t, monto, cuenta], i) => ({ ms: ar(t), id: 71000 + i, tipo: 'payment', monto, pago: deposito(cuenta) })) });
+  mp.documento = '30111222';
+  const app = conectada(mp); terminar(app);
+  const uno = n => movs(app).find(m => m.monto === n);
+  assert.deepEqual([uno(300000).titulo, uno(300000).categoria, uno(300000).dudosa], ['Ingreso por transferencia', 'Transferencias recibidas', true]);
+  app.llamar('apiEditar', { id: uno(300000).id, categoria: 'Sueldo' });
+  assert.equal(uno(420000).categoria, 'Transferencias recibidas', 'con uno solo no alcanza');
+  app.llamar('apiEditar', { id: uno(310000).id, categoria: 'Sueldo' });
+  assert.deepEqual([uno(420000).categoria, uno(420000).aprendida, uno(420000).dudosa], ['Sueldo', true, false]);
+  assert.equal(uno(300001).categoria, 'Transferencias recibidas', 'viene de otra cuenta');
+});
+
+test('sin ningún dato de quién manda, se guía por montos parecidos', () => {
+  const app = conMovimientos([['2026-12-04T10:00:00', 300000], ['2026-12-11T10:00:00', 300002], ['2026-12-18T10:00:00', 310000], ['2026-12-19T10:00:00', 700000]]
+    .map(([t, monto]) => [t, monto, pagoDe('account_fund', 'Bank Transfer')]));
+  for (const n of [300000, 300002]) app.llamar('apiEditar', { id: app.uno(n).id, categoria: 'Sueldo' });
+  assert.deepEqual([310000, 700000].map(n => app.uno(n).categoria), ['Sueldo', 'Transferencias recibidas']);
+  const registro = Object.values(app.libros)[0].hojas.Registro.celdas.map(f => f[1]);
+  assert.equal(registro.filter(t => t.startsWith('Un depósito vino sin nombre')).length, 1);
+});
+
+test('una regla vale aunque el nombre venga en otro orden, y no para otra persona', () => {
+  const app = conMovimientos([
+    ['2026-12-04T10:00:00', 250000, pagoDe('account_fund', 'Bank Transfer', { payer: { first_name: 'GÓMEZ BETO', last_name: 'ANDRÉS' } })],
+    ['2026-12-05T10:00:00', 260000, pagoDe('money_transfer'), { pagador: 'Beto Ruiz' }],
+  ]);
+  app.mundo.guardarRegla_('Beto Gómez', 1, 'Sueldo');
+  assert.deepEqual([250000, 260000].map(n => app.uno(n).categoria), ['Sueldo', 'Transferencias recibidas']);
+});
+
+test('si un comercio reembolsa, baja el rubro de esa compra', () => {
+  const app = conMovimientos([
+    ['2026-12-04T10:00:00', -50000, pagoDe('regular_payment', 'Farmacity')],
+    ['2026-12-06T10:00:00', 20000, undefined, { id: 70000, tipo: 'refund' }],
+    ['2026-12-07T10:00:00', -2000, pagoDe('investment', '')],
+  ]);
+  assert.deepEqual([app.uno(20000).clase, app.uno(20000).rubro, app.uno(-50000).devuelto], ['gasto', 'Salud', 20000]);
+  assert.equal(app.uno(-2000).clase, 'interno');
+});
+
+test('lo de hoy no espera a que terminen de llegar los meses viejos', () => {
+  const mp = new MercadoPago({ movimientos: ejemplo() });
+  const reloj = { ahora: AHORA };
+  // Los meses viejos quedan trabados; el mes en curso llega.
+  mp.fallar = (m, camino) => {
+    const t = mp.tareas.find(x => camino.endsWith('/task/' + x.id));
+    return t && t.end_date < '2026-12-02' ? [200, { status: 'pending' }] : null;
+  };
+  const app = conectada(mp, reloj);
+  for (let i = 0; i < 3; i++) app.llamar('apiAvanzar');
+  mp.movimientos.push({ ms: ar('2026-12-27T21:00:00'), id: 90500, tipo: 'payment', monto: -4321 });
+  reloj.ahora += 2 * 36e5;
+  assert.equal(app.llamar('apiActualizar').datos.trabajando, true);
+  for (let i = 0; i < 3; i++) app.llamar('apiAvanzar');
+  assert.ok(movs(app).some(m => m.monto === -4321));
+  mp.fallar = () => null;
+  assert.equal(terminar(app).listos, 13);
+  assert.equal(movs(app).length, ejemplo().length + 1);
 });

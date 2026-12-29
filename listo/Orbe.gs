@@ -27,7 +27,7 @@ const LOTE_DETALLES = 20;
 const INFORMES_A_LA_VEZ = 4;
 const MINUTOS_ENTRE_REVISIONES = 10;
 const RENGLONES_DE_REGISTRO = 300;
-const VERSION = '3';
+const VERSION = '4';
 
 const COLUMNAS = ['id', 'fecha', 'origen', 'moneda', 'monto', 'tipo', 'ref',
   'detalle', 'contraparte', 'operacion', 'detallado', 'categoria', 'nota', 'persona'];
@@ -60,16 +60,18 @@ const PRESTAMO_MULTIPLO = 100000;
 const SE_COMPARTE = ['Supermercado', 'Comida y salidas', 'Transporte', 'Compras'];
 const COMPRA_MINIMA_PARA_COMPARTIR = 8000;
 const PARTE_MAXIMA = 100000;
+// Desde este monto, si una transferencia no se puede explicar sola, la app pregunta qué fue.
+const PREGUNTAR_DESDE = 100000;
 
 // Palabras que delatan el rubro de un gasto. Se comparan sin acentos, signos ni mayúsculas.
 const PALABRAS = [
-  ['Suscripciones', /netflix|spotify|youtube|disney|\bhbo\b|\bmax\b|prime ?video|amazon prime|icloud|apple com|google one|google play|playstation|xbox|steam|crunchyroll|paramount|chatgpt|openai|claude|anthropic|canva|microsoft|elevenlabs/],
+  ['Suscripciones', /netflix|spotify|youtube|disney|\bhbo\b|\bmax\b|prime ?video|amazon prime|icloud|apple com|google one|google play|playstation|xbox|steam|crunchyroll|paramount|chatgpt|openai|claude|anthropic|canva|microsoft|elevenlabs|\bgoogle\b/],
   ['Transporte', /\buber\b(?! ?(eats|one))|cabify|\bdidi\b(?! ?food)|\bsube\b|\bypf\b|\bshell\b|\baxion\b|\bpuma energy\b|peaje|autopista|estacionamiento|\btaxi\b|remis|aerolineas|flybondi|jetsmart|combustible/],
   ['Supermercado', /supermercado|\bsuper\b|\bcoto\b|carrefour|\bjumbo\b|\bdisco\b|changomas|\bvea\b|dia tienda|tiendas? dia|la anonima|makro|\bmaxiconsumo\b|\balmacen\b|verduleria|carniceria|\bchino\b|autoservicio|despensa|panaderia/],
-  ['Comida y salidas', /pedidos ?ya|rappi|uber ?eats|didi ?food|mc ?donald|burger|mostaza|\bkfc\b|starbucks|\bcafe\b|cafeteria|cantina|restaurant|resto\b|parrilla|pizza|heladeria|helados|persicco|freddo|\bgrido\b|\bbar\b|cerveceria|empanada|sushi|\bcine\b|cinemark|hoyts|showcase|ticketek|entrada|teatro/],
+  ['Comida y salidas', /pedidos ?ya|rappi|uber ?eats|didi ?food|mc ?donald|burger|mostaza|\bkfc\b|starbucks|\bcafe\b|cafeteria|cantina|restaurant|resto\b|parrilla|pizza|heladeria|helados|persicco|freddo|lucciano|\bgrido\b|\bbar\b|cerveceria|empanada|sushi|\bcine\b|cinemark|hoyts|showcase|ticketek|entrada|teatro/],
   ['Salud', /farmacia|farmacity|\bosde\b|swiss medical|galeno|medife|hospital|clinica|sanatorio|laboratorio|odontolog|dentista|optica|psicolog/],
   ['Educación', /\bedu\b|universidad|facultad|colegio|\bescuela\b|\binstituto\b|\bcursos?\b|udemy|coursera|platzi|coderhouse/],
-  ['Juegos y apuestas', /betano|bet365|betsson|\bbplay\b|codere|casino|bingo|loteria|quiniela/],
+  ['Juegos y apuestas', /betano|bet365|betsson|betwarrior|\bbplay\b|codere|casino|bingo|loteria|quiniela/],
   ['Servicios y casa', /edenor|edesur|metrogas|naturgy|\baysa\b|telecom|personal flow|\bpersonal\b|movistar|\bclaro\b|\bpack cl\b|telecentro|fibertel|internet|expensas|alquiler|recarga|\bluz\b|\bgas\b|camuzzi|\bepec\b|ferreteria|\beasy\b|sodimac/],
   ['Impuestos y comisiones', /\bafip\b|\barca\b|\barba\b|\bagip\b|impuesto|monotributo|patente|\babl\b|\brentas\b|comision/],
   ['Compras', /mercado ?libre|mercadolibre|\bzara\b|indumentaria|\bropa\b|zapat|fravega|garbarino|musimundo|tiendamia|shein|temu|aliexpress|amazon|libreria|kiosco/],
@@ -79,6 +81,7 @@ const NOMBRES_OPERACION = {
   partition_transfer: { ingreso: 'Volvió de tu reserva', gasto: 'A tu reserva' },
   money_transfer: { ingreso: 'Transferencia recibida', gasto: 'Transferencia enviada' },
   account_fund: { ingreso: 'Ingreso por transferencia' },
+  investment: { ingreso: 'Volvió de tus inversiones', gasto: 'A tus inversiones' },
 };
 const NOMBRES_TIPO = {
   payment: { ingreso: 'Dinero recibido', gasto: 'Pago' },
@@ -110,10 +113,13 @@ function apiDatos() {
   return responder_(() => {
     // Quien venga de una versión anterior tiene otra frecuencia programada.
     if (clave_() && propiedades_().getProperty('FRECUENCIA') !== String(MINUTOS_ENTRE_REVISIONES)) programarActualizacion_();
-    if (faltaPonerAlDia_()) conCandado_(ponerAlDia_);
+    if (faltaPonerAlDia_()) {
+      try { conCandado_(ponerAlDia_); } catch (e) { if (!e.esAviso) throw e; } // Ocupada: lo hace la próxima vez.
+    }
     return {
       ahora: isoLocal_(Date.now()),
-      movimientos: mostrarTodos_(leerMovimientos_(), leerReglas_()),
+      // Lo que Mercado Pago aparta un momento antes de cada pago es más de la mitad de los renglones y no se muestra.
+      movimientos: mostrarTodos_(leerMovimientos_(), leerReglas_()).filter(m => !m.fijo),
       categorias: CATEGORIAS,
       estado: estadoPublico_(leerEstado_()),
     };
@@ -191,7 +197,7 @@ function apiActualizar() {
     const estado = leerEstado_();
     if (!clave_()) throw aviso_('Primero conectá Mercado Pago.');
     estado.claveMala = false;
-    if (!trabajando_(estado)) encolarNuevos_(estado, Date.now());
+    encolarNuevos_(estado, Date.now());
     retomarHuecos_(estado);
     paso_(estado);
     guardarEstado_(estado);
@@ -226,10 +232,7 @@ function actualizacionAutomatica() {
     if (faltaPonerAlDia_()) ponerAlDia_();
     const estado = leerEstado_();
     if (!clave_() || estado.claveMala) return;
-    if (!trabajando_(estado)) {
-      if (Date.now() - (estado.ultimaOk || 0) < HORAS_ENTRE_ACTUALIZACIONES * HORA) return;
-      encolarNuevos_(estado, Date.now());
-    }
+    if (Date.now() - estado.ultimoPedido >= HORAS_ENTRE_ACTUALIZACIONES * HORA) encolarNuevos_(estado, Date.now());
     while (trabajando_(estado)) {
       const avanzo = paso_(estado);
       guardarEstado_(estado);
@@ -266,20 +269,29 @@ function ventanasIniciales_(ahora) {
   return ventanas;
 }
 
-/** Desde unos días antes de lo último que ya tengo, en tramos de hasta 31 días. */
+/**
+ * Desde unos días antes de lo último que ya tengo, en tramos de hasta 31 días. Va
+ * adelante de los meses viejos que falten, así lo de hoy no espera a la historia.
+ */
 function encolarNuevos_(estado, ahora) {
+  const pendientes = estado.cola.concat(estado.tareas);
+  if (pendientes.some(v => v.reciente)) return;
+  estado.ultimoPedido = ahora;
   if (!estado.hasta) {
     estado.cola = ventanasIniciales_(ahora);
     estado.huecos = [];
-  } else {
-    let desde = estado.hasta - DIAS_DE_REPASO * DIA;
-    while (desde < ahora) {
-      const hasta = Math.min(desde + 31 * DIA, ahora);
-      estado.cola.push({ desde: desde, hasta: hasta, reciente: true });
-      desde = hasta;
-    }
+    estado.total = estado.cola.length;
+    return;
   }
-  estado.total = estado.cola.length;
+  const nuevos = [];
+  let desde = estado.hasta - DIAS_DE_REPASO * DIA;
+  while (desde < ahora) {
+    const hasta = Math.min(desde + 31 * DIA, ahora);
+    nuevos.push({ desde: desde, hasta: hasta, reciente: true });
+    desde = hasta;
+  }
+  estado.cola = nuevos.concat(estado.cola);
+  estado.total = (pendientes.length ? estado.total : 0) + nuevos.length;
 }
 
 function retomarHuecos_(estado) {
@@ -301,7 +313,9 @@ function paso_(estado) {
   let avanzo = false;
   try {
     estado.tareas.slice().forEach(tarea => { if (revisarTarea_(estado, tarea)) avanzo = true; });
-    while (estado.cola.length && estado.tareas.length < estado.aLaVez && pedirInforme_(estado)) avanzo = true;
+    // Lo reciente se pide aunque ya haya varios meses viejos en camino.
+    const hayLugar = () => estado.cola.length && (estado.cola[0].reciente || estado.tareas.length < estado.aLaVez);
+    while (hayLugar() && pedirInforme_(estado)) avanzo = true;
     if (estado.sinDetalle > 0) {
       completarDetalles_(estado);
       avanzo = true;
@@ -684,11 +698,21 @@ function completarDetalles_(estado) {
     estado.sinDetalle = pendientes.length;
     revisarRespuesta_({ codigo: 401 }, 'ver los pagos');
   }
+  if (!estado.yo) {
+    const yo = pedirMP_('get', '/users/me').json || {};
+    estado.yo = { id: String(yo.id || ''), documento: soloNumeros_((yo.identification || {}).number) };
+  }
   lote.forEach((i, n) => {
     const codigo = respuestas[n].getResponseCode();
     if (codigo === 429 || codigo >= 500) { estado.sinDetalle++; return; }
     const pago = codigo === 200 ? comoJson_(respuestas[n].getContentText('UTF-8')) : null;
-    if (pago) Object.assign(filas[i], detalleDePago_(pago, filas[i]));
+    if (pago) {
+      Object.assign(filas[i], detalleDePago_(pago, filas[i], estado.yo));
+      if (filas[i].operacion === 'account_fund' && !filas[i].contraparte && estado.formaVista !== VERSION) {
+        estado.formaVista = VERSION;
+        anotar_('Un depósito vino sin nombre. Datos que trae: ' + camposCon_(pago).join(', '));
+      }
+    }
     filas[i].detallado = 'si';
   });
 
@@ -700,24 +724,56 @@ function completarDetalles_(estado) {
   });
 }
 
-function detalleDePago_(pago, m) {
+function detalleDePago_(pago, m, yo) {
   const punto = (pago.point_of_interaction || {}).transaction_data || {};
   const banco = punto.bank_info || {};
   const pagador = pago.payer || {};
-  const otro = m.monto > 0
-    ? (banco.payer || {}).account_holder_name || [pagador.first_name, pagador.last_name].filter(Boolean).join(' ')
-    : (banco.collector || {}).account_holder_name || pago.statement_descriptor;
   const operacion = textoSeguro_(pago.operation_type);
   const descripcion = textoSeguro_(pago.description);
-  const bancoDeOrigen = m.monto > 0 && textoSeguro_((banco.payer || {}).long_name);
-  // Del que recibe, Mercado Pago da el número de cuenta pero no el nombre.
-  const persona = m.monto > 0 ? pagador.id : pago.collector_id || (pago.collector || {}).id;
+  const origen = banco.payer || {};
+  const otro = m.monto > 0
+    ? origen.account_holder_name || [pagador.first_name, pagador.last_name].filter(Boolean).join(' ')
+    : (banco.collector || {}).account_holder_name || pago.statement_descriptor;
+  const bancoDeOrigen = m.monto > 0 ? textoSeguro_(origen.long_name) : '';
+
+  // Algo que se repita cada vez que es la misma persona, aunque no venga el nombre.
+  let persona = '';
+  if (operacion === 'money_transfer') {
+    persona = m.monto > 0 ? pagador.id : pago.collector_id || (pago.collector || {}).id;
+  } else if (operacion === 'account_fund') {
+    persona = [(pagador.identification || {}).number, (origen.identification || {}).number,
+      origen.account_id, origen.external_account_id, origen.id].map(soloNumeros_)
+      .filter(n => n && !esMio_(n, yo))[0];
+    if (persona) persona = 'cuenta ' + persona;
+  }
   return {
     detalle: esGenerico_(descripcion) && bancoDeOrigen ? 'Desde ' + bancoDeOrigen : descripcion || m.detalle,
     contraparte: m.contraparte || textoSeguro_(otro),
     operacion: operacion,
-    persona: operacion === 'money_transfer' ? textoSeguro_(persona) : '',
+    persona: textoSeguro_(persona),
   };
+}
+
+function soloNumeros_(valor) {
+  return String(valor === null || valor === undefined ? '' : valor).replace(/\D/g, '');
+}
+
+/** El CUIL lleva el DNI adentro: 20-12345678-3. */
+function esMio_(numero, yo) {
+  if (!yo) return false;
+  return numero === yo.id || Boolean(yo.documento)
+    && (numero === yo.documento || numero.slice(2, -1) === yo.documento || yo.documento.slice(2, -1) === numero);
+}
+
+/** Qué campos trae una respuesta, sin sus valores: sirve para encontrar dónde viene un dato. */
+function camposCon_(objeto, camino) {
+  return Object.keys(objeto || {}).reduce((lista, k) => {
+    const v = objeto[k];
+    const nombre = camino ? camino + '.' + k : k;
+    if (v === null || v === '' || (Array.isArray(v) && !v.length)) return lista;
+    if (!camino && !/^(payer|collector|point_of_interaction|transaction_details|additional_info|metadata|payment_method|issuer_id|external_reference)$/.test(k)) return lista;
+    return lista.concat(typeof v === 'object' ? camposCon_(v, nombre) : nombre);
+  }, []);
 }
 
 /* ------------------------------------------------- Clasificar y presentar */
@@ -725,8 +781,45 @@ function detalleDePago_(pago, m) {
 /** Prepara la lista completa: hay cosas que solo se entienden mirando varios movimientos juntos. */
 function mostrarTodos_(filas, reglas) {
   const vistas = ponerNombres_(filas).map(m => paraMostrar_(m, reglas));
+  cruzarReembolsos_(filas, vistas);
+  aprenderDeLoCorregido_(filas, vistas);
   cruzarDevoluciones_(filas, vistas);
+  vistas.forEach((v, i) => {
+    v.dudosa = v.automatica && !v.fijo && !v.reserva && !v.rubro && v.moneda === 'ARS' && Math.abs(v.monto) >= PREGUNTAR_DESDE
+      && (filas[i].tipo === 'payout' || /^(money_transfer|account_fund)$/.test(filas[i].operacion));
+  });
   return vistas;
+}
+
+/** Si un comercio devuelve la plata, baja el mismo rubro de esa compra. */
+function cruzarReembolsos_(filas, vistas) {
+  const compras = {};
+  filas.forEach((m, i) => { if (m.ref && m.monto < 0 && vistas[i].clase === 'gasto') compras[m.ref] = vistas[i]; });
+  filas.forEach((m, i) => {
+    const compra = compras[m.ref];
+    if (m.tipo !== 'refund' || !(m.monto > 0) || !compra || !vistas[i].automatica) return;
+    compra.devuelto = redondear_((compra.devuelto || 0) + m.monto);
+    Object.assign(vistas[i], { categoria: compra.categoria, rubro: compra.categoria, compra: compra.titulo });
+  });
+}
+
+/**
+ * Los depósitos de un banco suelen venir sin nombre. Si ya se eligió la categoría de
+ * otros de la misma cuenta, o de un monto parecido, los demás la siguen.
+ */
+function aprenderDeLoCorregido_(filas, vistas) {
+  const entradas = vistas.map((v, i) => ({ v: v, m: filas[i] }))
+    .filter(x => x.v.monto > 0 && x.m.operacion === 'account_fund');
+  const elegidas = entradas.filter(x => !x.v.automatica && !x.v.porRegla);
+  entradas.filter(x => x.v.automatica).forEach(x => {
+    const parecidas = elegidas.filter(e => (x.m.persona ? e.m.persona === x.m.persona
+      : !e.m.persona && Math.abs(e.v.monto - x.v.monto) <= x.v.monto * 0.1));
+    const votos = {};
+    parecidas.forEach(e => { votos[e.v.categoria] = (votos[e.v.categoria] || 0) + 1; });
+    const gana = Object.keys(votos).sort((a, b) => votos[b] - votos[a])[0];
+    if (!gana || votos[gana] < 2 || votos[gana] * 2 <= parecidas.length) return;
+    Object.assign(x.v, { categoria: gana, clase: claseDe_(gana, x.v.base, x.v.monto), automatica: false, aprendida: true });
+  });
 }
 
 /** Si alguien te transfirió alguna vez, ya sé cómo se llama cuando le transferís vos. */
@@ -749,7 +842,7 @@ function paraMostrar_(m, reglas) {
 
   // Mercado Pago aparta la plata un momento antes de cada pago: nunca es un gasto.
   const apartado = /^(reserve|restriction)/.test(m.tipo);
-  const regla = reglas[claveDeRegla_(titulo, m.monto)] || reglas[claveDeRegla_(titulo, 0)];
+  const regla = reglaPara_(titulo, m.monto, reglas);
   let categoria = m.categoria || regla || '';
   let nota = m.nota;
   // Así se marcaban los préstamos antes de que tuvieran su propia categoría.
@@ -757,7 +850,7 @@ function paraMostrar_(m, reglas) {
   let clase = apartado ? '' : claseDe_(categoria, base, m.monto);
   const automatica = !clase;
   if (automatica) {
-    categoria = apartado || m.operacion === 'partition_transfer' ? ENTRE_CUENTAS
+    categoria = apartado || /^(partition_transfer|investment)$/.test(m.operacion) ? ENTRE_CUENTAS
       : pareceUnPrestamo_(m, base) ? PRESTAMOS
       : categoriaAutomatica_(m, base, titulo);
     clase = claseDe_(categoria, base, m.monto);
@@ -772,15 +865,22 @@ function paraMostrar_(m, reglas) {
     clase: clase,
     base: base,
     categoria: categoria,
-    titulo: titulo || (NOMBRES_OPERACION[m.operacion] || {})[base] || (NOMBRES_TIPO[m.tipo] || {})[base] || nombreDeTipo_(m.tipo, base),
+    titulo: (m.operacion === 'money_transfer' ? nombrePropio_(titulo) : titulo) || (NOMBRES_OPERACION[m.operacion] || {})[base] || (NOMBRES_TIPO[m.tipo] || {})[base] || nombreDeTipo_(m.tipo, base),
     detalle: esGenerico_(m.detalle) ? '' : m.detalle,
     nota: nota,
     manual: m.id.indexOf('m-') === 0,
     automatica: automatica,
+    porRegla: !automatica && !m.categoria,
     conNombre: Boolean(titulo),
     fijo: apartado,
     reserva: m.operacion === 'partition_transfer',
   };
+}
+
+/** Las personas vienen todo en mayúscula o todo en minúscula. */
+function nombrePropio_(nombre) {
+  if (nombre !== nombre.toUpperCase() && nombre !== nombre.toLowerCase()) return nombre;
+  return nombre.toLowerCase().replace(/(^|[\s'-])(\S)/g, (_, antes, letra) => antes + letra.toUpperCase());
 }
 
 function tituloPropio_(m) {
@@ -997,7 +1097,7 @@ function anotar_(que) {
     if (hoja.getLastRow() > RENGLONES_DE_REGISTRO) hoja.deleteRows(2, RENGLONES_DE_REGISTRO / 2);
     const fila = hoja.getLastRow() + 1;
     hoja.getRange(fila, 1, 1, 2).setNumberFormats([['@', '@']])
-      .setValues([[isoLocal_(Date.now()), String(que).replace(/APP_USR-[\w-]+/g, '(clave)').replace(/^=+/, '').slice(0, 600)]]);
+      .setValues([[isoLocal_(Date.now()), String(que).replace(/APP_USR-[\w-]+/g, '(clave)').replace(/^=+/, '').slice(0, 2000)]]);
   } catch (e) {
     console.error(e.stack || e);
   }
@@ -1006,6 +1106,22 @@ function anotar_(que) {
 /** Prestarle a alguien y que te devuelva son cosas distintas: cada regla vale para un sentido. */
 function claveDeRegla_(nombre, monto) {
   return normalizar_(nombre) + '|' + (monto > 0 ? 'entra' : monto < 0 ? 'sale' : '');
+}
+
+/** El mismo nombre puede venir en otro orden o con un segundo nombre en el medio. */
+function reglaPara_(titulo, monto, reglas) {
+  if (!titulo) return '';
+  const exacta = reglas[claveDeRegla_(titulo, monto)] || reglas[claveDeRegla_(titulo, 0)];
+  if (exacta) return exacta;
+  const palabras = normalizar_(titulo).split(/[^a-z0-9]+/);
+  const sentido = monto > 0 ? 'entra' : 'sale';
+  const clave = Object.keys(reglas).filter(k => {
+    const corte = k.lastIndexOf('|');
+    const nombre = k.slice(0, corte).split(/[^a-z0-9]+/).filter(Boolean);
+    return (!k.slice(corte + 1) || k.slice(corte + 1) === sentido)
+      && nombre.length >= 2 && nombre.every(p => palabras.indexOf(p) >= 0);
+  })[0];
+  return clave ? reglas[clave] : '';
 }
 
 function leerReglas_() {
@@ -1064,7 +1180,7 @@ function clave_() {
 function leerEstado_() {
   const vacio = {
     cuenta: '', columnas: [], cola: [], tareas: [], aLaVez: INFORMES_A_LA_VEZ, total: 0, huecos: [], hasta: 0,
-    ultimaOk: 0, sinDetalle: 0, saldo: null, saldoFecha: '', error: '', claveMala: false,
+    ultimaOk: 0, sinDetalle: 0, ultimoPedido: 0, yo: null, saldo: null, saldoFecha: '', error: '', claveMala: false,
   };
   const estado = Object.assign(vacio, comoJson_(propiedades_().getProperty('ESTADO') || '{}'));
   // La primera versión pedía de a un informe.
@@ -1090,6 +1206,8 @@ function estadoPublico_(estado) {
     total: estado.total,
     esperaDesde: estado.tareas.reduce((a, t) => Math.min(a, t.pedida), Infinity) || null,
     ultimaOk: estado.ultimaOk,
+    ultimoPedido: estado.ultimoPedido,
+    hasta: estado.hasta,
     error: estado.error,
     huecos: estado.huecos.map(h => isoLocal_(h.desde).slice(0, 7)),
     saldo: estado.saldo,
@@ -1247,6 +1365,15 @@ const PAGINA_HTML = [
   "  .rubro .linea span:last-child { font-weight: 600; white-space: nowrap; }",
   "  .rubro .via { display: block; height: 8px; margin-top: 5px; }",
   "  .rubro .via i { display: block; height: 100%; min-width: 3px; background: var(--sale); border-radius: 0 4px 4px 0; }",
+  "",
+  "  .pregunta { padding: 12px 0; border-top: 1px solid var(--linea); }",
+  "  .pregunta:last-child { padding-bottom: 0; }",
+  "  .pregunta .linea { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; }",
+  "  .pregunta .linea b { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }",
+  "  .pregunta .linea .num { white-space: nowrap; flex: none; }",
+  "  .pregunta .opciones { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }",
+  "  .pregunta .chip { background: var(--hundido); box-shadow: none; }",
+  "  .pregunta .chip:disabled { opacity: .5; }",
   "",
   "  .datos { list-style: none; margin: 0; padding: 0; }",
   "  .datos li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--linea); font-size: 15px; }",
@@ -1498,7 +1625,7 @@ const PAGINA_HTML = [
   "    $('actualizar').hidden = !e.conectado;",
   "    $('actualizar').disabled = false;",
   "    $('actualizar').classList.toggle('girando', e.trabajando && !e.error);",
-  "    $('estado').textContent = !e.conectado ? '' : e.trabajando && !e.error ? 'Actualizando…' : e.ultimaOk ? haceCuanto(e.ultimaOk) : '';",
+  "    $('estado').textContent = !e.conectado ? '' : e.trabajando && !e.error ? 'Actualizando…' : e.hasta ? haceCuanto(e.hasta) : '';",
   "    document.querySelectorAll('nav [data-ir]').forEach(function (b) {",
   "      if (b.dataset.ir === ver.pagina) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');",
   "    });",
@@ -1555,6 +1682,7 @@ const PAGINA_HTML = [
   "    var conQue = actual ? 'a esta altura de ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1] : 'en ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1];",
   "    return [",
   "      tarjetaResultado(r, previo, conQue, actual),",
+  "      tarjetaPreguntas(),",
   "      tarjetaMeses(),",
   "      tarjetaRubros(r),",
   "      tarjetaPrestamos(r),",
@@ -1673,6 +1801,41 @@ const PAGINA_HTML = [
   "      suelto < 0 && el('p', { 'class': 'suave chico', style: 'margin-top:12px' }, 'Además te devolvieron ' + plata(-suelto) + ' de gastos. Ya está descontado del total.'));",
   "  }",
   "",
+  "  /** Lo que solo puede saber quien movió la plata. Se contesta con un toque. */",
+  "  function tarjetaPreguntas() {",
+  "    var dudas = datos.movimientos.filter(function (m) { return m.dudosa && m.moneda === ver.moneda; })",
+  "      .sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; });",
+  "    if (!dudas.length) return null;",
+  "    return el('section', { 'class': 'tarjeta' },",
+  "      el('h2', {}, '¿Qué fueron estos movimientos?'),",
+  "      el('p', { 'class': 'suave chico', style: 'margin:-8px 0 4px' }, 'Mercado Pago no lo dice. Contestá una vez y queda guardado.'),",
+  "      dudas.slice(0, 3).map(function (m) { return pregunta(m, dudas); }),",
+  "      dudas.length > 3 && el('p', { 'class': 'suave chico', style: 'margin-top:12px' }, dudas.length === 4 ? 'Queda 1 más.' : 'Quedan ' + (dudas.length - 3) + ' más.'));",
+  "  }",
+  "",
+  "  function pregunta(m, dudas) {",
+  "    var c = datos.categorias, entra = m.monto > 0;",
+  "    var iguales = !m.conNombre ? 0 : dudas.filter(function (o) { return o.titulo === m.titulo && (o.monto > 0) === entra; }).length - 1;",
+  "    var todas = el('input', { type: 'checkbox' });",
+  "    var opciones = entra",
+  "      ? [['Mi sueldo', 'Sueldo'], ['Me devolvieron un préstamo', c.prestamo[0]], ['Era plata mía', ENTRE_CUENTAS], ['Otro ingreso', 'Transferencias recibidas']]",
+  "      : [['Un gasto', 'Transferencias'], ['Un préstamo', c.prestamo[0]], ['Me la pasé a otra cuenta', ENTRE_CUENTAS]];",
+  "    var botones = opciones.map(function (o) {",
+  "      return el('button', { 'class': 'chip', al: { click: function () {",
+  "        botones.forEach(function (b) { b.disabled = true; });",
+  "        servidor('apiEditar', { id: m.id, categoria: o[1], nota: m.nota, siempre: todas.checked }).then(function () {",
+  "          avisar('Guardado.');",
+  "          return recargar();",
+  "        }).catch(function (e) { botones.forEach(function (b) { b.disabled = false; }); avisar(e.message); });",
+  "      } } }, o[0]);",
+  "    });",
+  "    return el('div', { 'class': 'pregunta' },",
+  "      el('div', { 'class': 'linea' }, el('b', {}, m.titulo), el('b', { 'class': 'num' }, (entra ? '+' : '') + plata(m.monto, m.moneda))),",
+  "      el('p', { 'class': 'suave chico' }, nombreDia(m.fecha) + ', ' + m.fecha.slice(11, 16) + (m.detalle && m.detalle !== m.titulo ? ' · ' + m.detalle : '')),",
+  "      iguales > 0 && el('label', { 'class': 'tilde' }, todas, entra ? 'Igual para todo lo que llegue de ahí' : 'Igual para todo lo que mande ahí'),",
+  "      el('div', { 'class': 'opciones' }, botones));",
+  "  }",
+  "",
   "  function tarjetaPrestamos(r) {",
   "    var todos = datos.movimientos.filter(function (m) { return m.clase === 'prestamo' && m.moneda === ver.moneda; })",
   "      .sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; });",
@@ -1685,7 +1848,8 @@ const PAGINA_HTML = [
   "      el('ul', { 'class': 'datos' },",
   "        dato('Prestaste este mes', r.presto),",
   "        dato('Te devolvieron este mes', r.cobro),",
-  "        dato(falta >= 0 ? 'En total, falta que te devuelvan' : 'En total, te devolvieron de más', Math.abs(falta))),",
+  "        falta >= 0 && dato('En total, falta que te devuelvan', falta)),",
+  "      falta < 0 && el('p', { 'class': 'suave chico', style: 'margin-top:10px' }, 'Desde ' + nombreMes(primerMes()).toLowerCase() + ' te devolvieron ' + plata(-falta) + ' más de lo que figura prestado. Pueden ser préstamos anteriores.'),",
   "      el('h3', { 'class': 'dia', style: 'font-weight:500' }, 'Los últimos. Tocá uno si no fue un préstamo.'),",
   "      el('div', { 'class': 'grupo' }, todos.slice(0, 8).map(function (m) { return filaMovimiento(m, nombreDia(m.fecha)); })));",
   "  }",
@@ -1751,7 +1915,6 @@ const PAGINA_HTML = [
   "    function llenar() {",
   "      var texto = sinAcentos(ver.texto.trim());",
   "      var movs = delMes(ver.mes).filter(function (m) {",
-  "        if (m.fijo) return false;",
   "        if (ver.rubro && rubroDe(m) !== ver.rubro) return false;",
   "        if (ver.filtro === 'entro' && m.monto < 0) return false;",
   "        if (ver.filtro === 'salio' && m.monto > 0) return false;",
@@ -1861,8 +2024,8 @@ const PAGINA_HTML = [
   "  }",
   "",
   "  function explicar(m) {",
-  "    if (m.fijo) return 'Mercado Pago aparta esta plata un momento antes de un pago. No se cuenta.';",
   "    if (m.reserva) return 'Es plata tuya que movés con tu reserva. No se cuenta como gasto ni como ingreso.';",
+  "    if (m.aprendida) return 'Le puse \"' + m.categoria + '\" porque así marcaste otros depósitos parecidos.';",
   "    if (m.compra) return 'Lo tomé como la devolución de ' + m.compra + ', así que baja ese gasto. Si no fue eso, cambiá la categoría.';",
   "    if (m.devuelto) return 'Te devolvieron ' + plata(m.devuelto, m.moneda) + '. Te terminó costando ' + plata(costo(m), m.moneda) + '.';",
   "    if (m.automatica && m.clase === 'prestamo') return 'Lo tomé como préstamo porque es una transferencia de un monto redondo. Si no lo fue, cambiá la categoría.';",
@@ -1883,10 +2046,10 @@ const PAGINA_HTML = [
   "      el('p', { 'class': 'suave chico' }, nombreDia(m.fecha) + (m.manual ? '' : ', ' + m.fecha.slice(11, 16)) + ' · ' + m.origen),",
   "      m.detalle && m.detalle !== m.titulo && el('p', { style: 'margin-top:8px;overflow-wrap:anywhere' }, m.detalle),",
   "      explicar(m) && el('p', { 'class': 'chico', style: 'margin-top:10px' }, explicar(m)),",
-  "      !m.fijo && el('label', { 'class': 'campo' }, 'Categoría', categoria),",
-  "      !m.fijo && el('p', { 'class': 'suave chico', style: 'margin-top:6px' }, '\"' + datos.categorias.prestamo[0] + '\" y \"' + ENTRE_CUENTAS + '\" no cuentan como gasto ni como ingreso.'),",
+  "      el('label', { 'class': 'campo' }, 'Categoría', categoria),",
+  "      el('p', { 'class': 'suave chico', style: 'margin-top:6px' }, '\"' + datos.categorias.prestamo[0] + '\" y \"' + ENTRE_CUENTAS + '\" no cuentan como gasto ni como ingreso.'),",
   "      el('label', { 'class': 'campo' }, 'Nota', nota),",
-  "      !m.manual && m.conNombre && !m.fijo && el('label', { 'class': 'tilde' }, siempre, (m.monto > 0 ? 'Usar siempre para lo que llegue de \"' : 'Usar siempre para lo que pagues a \"') + m.titulo + '\"'),",
+  "      !m.manual && m.conNombre && el('label', { 'class': 'tilde' }, siempre, (m.monto > 0 ? 'Usar siempre para lo que llegue de \"' : 'Usar siempre para lo que pagues a \"') + m.titulo + '\"'),",
   "      guardar,",
   "      m.manual && el('button', { 'class': 'boton peligro', type: 'button', style: 'margin-top:4px', al: { click: function (ev) { enviar(ev.currentTarget, 'apiBorrar', m.id, 'Borrado.'); } } }, 'Borrar')));",
   "  }",
@@ -2005,7 +2168,7 @@ const PAGINA_HTML = [
   "    $('cargando').textContent = 'Abriendo tus cuentas…';",
   "    recargar().then(function () {",
   "      var e = datos.estado;",
-  "      if (e.conectado && !e.claveMala && !e.trabajando && Date.now() - e.ultimaOk > 30 * 6e4) actualizar();",
+  "      if (e.conectado && !e.claveMala && Date.now() - e.ultimoPedido > 30 * 6e4) actualizar();",
   "    }).catch(function (e) {",
   "      $('cargando').replaceChildren(el('div', { style: 'text-align:center' }, el('p', {}, e.message),",
   "        el('button', { 'class': 'boton', al: { click: empezar } }, 'Probar de nuevo')));",
