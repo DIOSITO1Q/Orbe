@@ -361,7 +361,7 @@ test('una planilla de la versión anterior se pone al día sin perder lo corregi
   assert.deepEqual([app.uno(-300000).categoria, app.uno(-300000).nota, app.uno(-300000).automatica], ['Préstamos a otros', '', false]);
   assert.equal(app.uno(-5000).categoria, 'Supermercado');
   assert.equal(Movimientos.celdas[0][13], 'persona');
-  assert.equal(app.propiedades.VERSION, '4');
+  assert.equal(app.propiedades.VERSION, '5');
   assert.deepEqual(app.mundo.errores, []);
 });
 
@@ -443,4 +443,75 @@ test('lo de hoy no espera a que terminen de llegar los meses viejos', () => {
   mp.fallar = () => null;
   assert.equal(terminar(app).listos, 13);
   assert.equal(movs(app).length, ejemplo().length + 1);
+});
+
+/* -------------------------------------------------- Ganancia de un préstamo */
+
+const PRESTAMO = 'Préstamos a otros';
+
+test('de un préstamo solo es ganancia lo que devuelven de más', () => {
+  const app = conMovimientos([
+    ['2026-12-01T10:00:00', -300000, pagoDe('money_transfer')],
+    ['2026-12-20T10:00:00', 450000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+  ]);
+  app.mundo.guardarRegla_('Ana Pérez', 1, PRESTAMO);
+  assert.deepEqual([app.uno(450000).clase, app.uno(450000).ganancia], ['prestamo', 150000]);
+});
+
+test('lo prestado en otro mes se descuenta antes de contar ganancia, también en partes', () => {
+  const app = conMovimientos([
+    ['2026-10-05T10:00:00', -500000, pagoDe('money_transfer')],
+    ['2026-10-20T10:00:00', 200000.5, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+    ['2026-11-03T10:00:00', 350000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+    ['2026-11-10T10:00:00', -200000, pagoDe('money_transfer')],
+    ['2026-12-02T10:00:00', 260000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+    ['2026-12-10T10:00:00', -400000, pagoDe('money_transfer')],
+  ]);
+  app.mundo.guardarRegla_('Ana Pérez', 1, PRESTAMO);
+  assert.deepEqual([200000.5, 350000, 260000].map(n => app.uno(n).ganancia), [0, 50000.5, 60000]);
+});
+
+test('una devolución sin préstamo anterior no se cuenta como ganancia', () => {
+  const app = conMovimientos([
+    ['2026-12-01T10:00:00', 450000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+    ['2026-12-02T10:00:00', -300000, pagoDe('money_transfer')],
+  ]);
+  app.mundo.guardarRegla_('Ana Pérez', 1, PRESTAMO);
+  assert.deepEqual([app.uno(450000).ganancia, app.uno(450000).sinOrigen], [undefined, true]);
+});
+
+test('lo que devuelve una persona no paga lo que le prestaste a otra', () => {
+  const de = (id, otros) => pagoDe('money_transfer', 'Varios', { payer: { id }, collector_id: 1, ...otros });
+  const a = id => pagoDe('money_transfer', 'Varios', { payer: { id: 1 }, collector_id: id });
+  const app = conMovimientos([
+    ['2026-12-01T10:00:00', -300000, a(811)],
+    ['2026-12-02T10:00:00', -400000, a(822)],
+    ['2026-12-10T10:00:00', 500000, de(822), { pagador: 'Beto Gómez' }],
+    ['2026-12-11T10:00:00', 1000, de(811), { pagador: 'Ana Pérez' }],
+  ]);
+  for (const n of ['Ana Pérez', 'Beto Gómez']) app.mundo.guardarRegla_(n, 1, PRESTAMO);
+  assert.deepEqual([500000, 1000].map(n => app.uno(n).ganancia), [100000, 0]);
+});
+
+test('lo que vuelve de otra cuenta propia no es un ingreso', () => {
+  const lista = [
+    ['2026-12-05T10:00:00', -250000, undefined, { tipo: 'payout', destino: '0000003100000000000777' }],
+    ['2026-12-05T10:20:00', 180000, pagoDe('account_fund', 'Bank Transfer')],
+    ['2026-12-05T10:21:00', 74000, pagoDe('account_fund', 'Bank Transfer')],
+    ['2026-12-05T10:22:00', 90000, pagoDe('account_fund', 'Bank Transfer')],
+  ];
+  const app = conMovimientos(lista);
+  assert.deepEqual([180000, 74000, 90000].map(n => app.uno(n).clase), ['ingreso', 'ingreso', 'ingreso']);
+  app.llamar('apiEditar', { id: app.uno(-250000).id, categoria: 'Entre mis cuentas', siempre: true });
+  assert.deepEqual([180000, 74000, 90000].map(n => app.uno(n).clase), ['interno', 'interno', 'ingreso']);
+  assert.deepEqual([app.uno(180000).volvio, app.uno(180000).dudosa, app.uno(74000).dudosa], [true, true, false]);
+});
+
+test('la página se puede mostrar dentro de la aplicación instalada', () => {
+  const { mundo } = crearApp(new MercadoPago());
+  const pedido = {};
+  const pagina = new Proxy({}, { get: (_, f) => (...a) => { (pedido[f] ||= []).push(a); return pagina; } });
+  mundo.HtmlService = { XFrameOptionsMode: { ALLOWALL: 'todas' }, createHtmlOutputFromFile: () => pagina };
+  mundo.doGet();
+  assert.deepEqual(pedido.setXFrameOptionsMode, [['todas']]);
 });

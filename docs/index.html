@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<title>Orbe</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f2745">
+<meta name="robots" content="noindex">
+<!-- Esta página no tiene datos: es el marco con ícono propio que abre la Orbe de cada uno, que vive en su cuenta de Google. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; manifest-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src https:; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icono-192.png">
+<link rel="apple-touch-icon" href="icono-192.png">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body { margin: 0; background: #0f2745; color: #f1f5fa; font: 17px/1.5 system-ui, Roboto, Arial, sans-serif; }
+  [hidden] { display: none !important; }
+  iframe { position: fixed; inset: env(safe-area-inset-top) 0 0; width: 100%; height: calc(100% - env(safe-area-inset-top)); border: 0; background: #0f2745; }
+  main { position: fixed; inset: 0; overflow: auto; background: #0f2745; display: grid; place-items: center; padding: 24px; }
+  .caja { width: 100%; max-width: 420px; text-align: center; }
+  img { width: 96px; height: 96px; border-radius: 24px; }
+  h1 { font-size: 26px; margin: 12px 0 6px; letter-spacing: -.01em; }
+  p { margin: 0 0 14px; color: #c3d0e0; }
+  ol { text-align: left; margin: 0 0 16px; padding-left: 24px; color: #c3d0e0; }
+  li { margin: 6px 0; }
+  input { width: 100%; min-height: 54px; border: 1px solid #45618a; border-radius: 14px; background: #17355c; color: inherit; font: inherit; font-size: 16px; padding: 0 14px; }
+  button, a.boton { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 54px; margin-top: 12px; border: 0; border-radius: 16px; background: #f47230; color: #0b1626; font: inherit; font-weight: 700; text-decoration: none; cursor: pointer; }
+  .segundo { background: #1d3f6b !important; color: #f1f5fa !important; }
+  .texto { background: none !important; color: #a9c8f0 !important; font-weight: 500; }
+  .mal { color: #ffb4a0; min-height: 1.5em; margin: 8px 0 0; }
+  :focus-visible { outline: 3px solid #84b9f3; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main id="tapa">
+  <div class="caja">
+    <img src="icono-192.png" alt="">
+    <h1>Orbe</h1>
+
+    <section id="abriendo" hidden><p role="status">Abriendo tus cuentas…</p></section>
+
+    <form id="direccion" hidden>
+      <p>Pegá la dirección de tu Orbe. Es la que aparece arriba en Chrome cuando la abrís.</p>
+      <input id="campo" type="url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/…" aria-label="Dirección de tu Orbe" required>
+      <p class="mal" id="error" role="alert"></p>
+      <button type="submit">Seguir</button>
+    </form>
+
+    <section id="instalar" hidden>
+      <p id="listo">Ya casi está. Falta ponerla en tu celular.</p>
+      <button id="botonInstalar" hidden>Instalar Orbe</button>
+      <ol id="aMano">
+        <li>Tocá el menú de Chrome, los tres puntos de arriba.</li>
+        <li>Tocá "Agregar a la pantalla principal".</li>
+        <li>Elegí "Instalar".</li>
+      </ol>
+      <button class="segundo" id="probar">Probarla acá</button>
+      <button class="texto" data-cambiar>Cambiar la dirección</button>
+    </section>
+
+    <section id="falla" hidden>
+      <p>No se abrió. Lo más común es que Chrome no tenga iniciada tu cuenta de Google.</p>
+      <a class="boton" id="entrar" target="_blank" rel="noopener">Entrar con Google</a>
+      <button class="segundo" id="reintentar">Probar de nuevo</button>
+      <button class="texto" data-cambiar>Cambiar la dirección</button>
+    </section>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var ESPERA = 25000;
+  function $(id) { return document.getElementById(id); }
+  var instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  var marco = null, reloj = null, invitacion = null;
+
+  function mostrar(cual) {
+    $('tapa').hidden = !cual;
+    ['abriendo', 'direccion', 'instalar', 'falla'].forEach(function (id) { $(id).hidden = id !== cual; });
+  }
+
+  /** Solo acepta una app de Google Apps Script. Vacío si es otra cosa. */
+  function limpiar(texto) {
+    var m = String(texto || '').trim().match(/^https:\/\/script\.google\.com\/(?:a\/(?:macros\/)?[\w.-]+\/)?macros\/(u\/\d+\/)?s\/([\w-]{20,200})\/exec(?:[?#].*)?$/);
+    return m ? 'https://script.google.com/macros/' + (m[1] || '') + 's/' + m[2] + '/exec' : '';
+  }
+  function leer() { try { return limpiar(localStorage.getItem('orbe')); } catch (e) { return ''; } }
+
+  function abrir() {
+    var url = leer();
+    if (!url) { mostrar('direccion'); return; }
+    clearInterval(reloj);
+    if (marco) marco.remove();
+    mostrar('abriendo');
+    $('entrar').href = url;
+    marco = document.createElement('iframe');
+    marco.title = 'Orbe';
+    marco.src = url;
+    document.body.insertBefore(marco, $('tapa'));
+    var desde = Date.now();
+    reloj = setInterval(function () {
+      // Google pone la app adentro de otro marco: si existe, abrió. La pantalla de ingreso no lo tiene.
+      var abrio = false;
+      try { abrio = marco.contentWindow.length > 0; } catch (e) { /* sigue esperando */ }
+      if (abrio) { mostrar(''); clearInterval(reloj); }
+      else if (Date.now() - desde > ESPERA && $('falla').hidden) mostrar('falla');
+    }, 400);
+  }
+
+  function inicio() {
+    if (!leer()) mostrar('direccion');
+    else if (instalada) abrir();
+    else mostrar('instalar');
+  }
+
+  $('direccion').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var url = limpiar($('campo').value);
+    if (!url) { $('error').textContent = 'Esa no es la dirección de Orbe. Empieza con https://script.google.com y termina en /exec.'; return; }
+    try { localStorage.setItem('orbe', url); } catch (e) { $('error').textContent = 'Chrome no me dejó guardarla. Probá fuera del modo incógnito.'; return; }
+    $('error').textContent = '';
+    inicio();
+  });
+  document.querySelectorAll('[data-cambiar]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      clearInterval(reloj);
+      if (marco) { marco.remove(); marco = null; }
+      $('campo').value = leer();
+      mostrar('direccion');
+    });
+  });
+  $('probar').addEventListener('click', abrir);
+  $('reintentar').addEventListener('click', abrir);
+
+  window.addEventListener('beforeinstallprompt', function (ev) {
+    ev.preventDefault();
+    invitacion = ev;
+    $('botonInstalar').hidden = false;
+    $('aMano').hidden = true;
+  });
+  $('botonInstalar').addEventListener('click', function () {
+    if (!invitacion) return;
+    invitacion.prompt();
+    invitacion = null;
+    $('botonInstalar').hidden = true;
+    $('aMano').hidden = false;
+  });
+  window.addEventListener('appinstalled', function () {
+    $('listo').textContent = 'Listo. Buscá el ícono de Orbe en tu celular y abrila desde ahí.';
+    $('botonInstalar').hidden = true;
+    $('aMano').hidden = true;
+  });
+  inicio();
+})();
+</script>
+</body>
+</html>

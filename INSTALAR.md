@@ -42,16 +42,32 @@ Algunos botones pueden tener un nombre apenas distinto en tu pantalla.
 
 No le mandes esa clave a nadie, tampoco por chat: con ella se puede operar tu cuenta.
 
-## 4. Dejar el ícono en el celular
+## 4. Instalarla como aplicación (celular)
 
-En Chrome, con Orbe abierta: los tres puntitos de arriba y **Agregar a la
-pantalla principal**.
+Así queda con su ícono y se abre sin la barra del navegador.
+
+La primera vez hay que encender la página que hace de marco. Está en este
+repositorio, en `docs/`, y no tiene ningún dato:
+
+1. En GitHub, entrá a [Settings, Pages](https://github.com/DIOSITO1Q/Orbe/settings/pages).
+2. En "Branch" elegí `claude/project-thread-ie3hez`, en la carpeta elegí `/docs`
+   y tocá **Save**. Tarda unos minutos en quedar lista.
+
+Después, en el celular:
+
+1. Abrí Orbe en Chrome y copiá la dirección de la barra de arriba.
+2. Entrá a <https://diosito1q.github.io/Orbe/>, pegala y tocá **Seguir**.
+3. Tocá **Instalar Orbe**.
+
+Si antes habías agregado Orbe a la pantalla principal, borrá ese ícono viejo.
 
 ## Si algo falla
 
 - **"No se puede abrir el archivo" en el celular:** suele pasar si hay varias
   cuentas de Google abiertas en Chrome. Probá entrando solo con la cuenta donde
   instalaste Orbe.
+- **La aplicación instalada dice "No se abrió":** tocá **Entrar con Google**, elegí
+  tu cuenta y volvé a probar. Si sigue igual, falta pegar la última versión del código.
 - **"Mercado Pago rechazó la clave":** copiala de nuevo y cargala en Ajustes.
 
 ## Actualizar Orbe a una versión nueva (PC)

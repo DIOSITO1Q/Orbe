@@ -27,7 +27,7 @@ const LOTE_DETALLES = 20;
 const INFORMES_A_LA_VEZ = 4;
 const MINUTOS_ENTRE_REVISIONES = 10;
 const RENGLONES_DE_REGISTRO = 300;
-const VERSION = '4';
+const VERSION = '5';
 
 const COLUMNAS = ['id', 'fecha', 'origen', 'moneda', 'monto', 'tipo', 'ref',
   'detalle', 'contraparte', 'operacion', 'detallado', 'categoria', 'nota', 'persona'];
@@ -47,7 +47,7 @@ const CATEGORIAS = {
   gasto: ['Supermercado', 'Comida y salidas', 'Transporte', 'Servicios y casa', 'Suscripciones', 'Compras',
     'Salud', 'Educación', 'Juegos y apuestas', 'Transferencias', 'Impuestos y comisiones', 'Cuotas de créditos', 'Otros gastos'],
   ingreso: ['Sueldo', 'Ventas y cobros', 'Transferencias recibidas', 'Rendimientos', 'Otros ingresos'],
-  // Estas tres no son ni gasto ni ingreso: plata que vuelve, que prestás o que movés.
+  // Estas tres van aparte: plata que vuelve, que prestás o que movés. De un préstamo solo cuenta lo que ganaste.
   devolucion: [ME_DEVOLVIERON],
   prestamo: [PRESTAMOS],
   interno: [ENTRE_CUENTAS],
@@ -62,13 +62,15 @@ const COMPRA_MINIMA_PARA_COMPARTIR = 8000;
 const PARTE_MAXIMA = 100000;
 // Desde este monto, si una transferencia no se puede explicar sola, la app pregunta qué fue.
 const PREGUNTAR_DESDE = 100000;
+// Lo que mandás a otra cuenta tuya puede volver sin nombre: hasta cuándo lo espero.
+const DIAS_PARA_VOLVER = 20;
 
 // Palabras que delatan el rubro de un gasto. Se comparan sin acentos, signos ni mayúsculas.
 const PALABRAS = [
   ['Suscripciones', /netflix|spotify|youtube|disney|\bhbo\b|\bmax\b|prime ?video|amazon prime|icloud|apple com|google one|google play|playstation|xbox|steam|crunchyroll|paramount|chatgpt|openai|claude|anthropic|canva|microsoft|elevenlabs|\bgoogle\b/],
   ['Transporte', /\buber\b(?! ?(eats|one))|cabify|\bdidi\b(?! ?food)|\bsube\b|\bypf\b|\bshell\b|\baxion\b|\bpuma energy\b|peaje|autopista|estacionamiento|\btaxi\b|remis|aerolineas|flybondi|jetsmart|combustible/],
   ['Supermercado', /supermercado|\bsuper\b|\bcoto\b|carrefour|\bjumbo\b|\bdisco\b|changomas|\bvea\b|dia tienda|tiendas? dia|la anonima|makro|\bmaxiconsumo\b|\balmacen\b|verduleria|carniceria|\bchino\b|autoservicio|despensa|panaderia/],
-  ['Comida y salidas', /pedidos ?ya|rappi|uber ?eats|didi ?food|mc ?donald|burger|mostaza|\bkfc\b|starbucks|\bcafe\b|cafeteria|cantina|restaurant|resto\b|parrilla|pizza|heladeria|helados|persicco|freddo|lucciano|\bgrido\b|\bbar\b|cerveceria|empanada|sushi|\bcine\b|cinemark|hoyts|showcase|ticketek|entrada|teatro/],
+  ['Comida y salidas', /pedidos ?ya|rappi|uber ?eats|didi ?food|mc ?donald|burger|mostaza|\bkfc\b|starbucks|\bcafe\b|cafeteria|cantina|restaurant|resto\b|take ?away|\bsabores\b|cremolatti|hamburgues|parrilla|pizza|heladeria|helados|persicco|freddo|lucciano|\bgrido\b|\bbar\b|cerveceria|empanada|sushi|\bcine\b|cinemark|hoyts|showcase|ticketek|entrada|teatro/],
   ['Salud', /farmacia|farmacity|\bosde\b|swiss medical|galeno|medife|hospital|clinica|sanatorio|laboratorio|odontolog|dentista|optica|psicolog/],
   ['Educación', /\bedu\b|universidad|facultad|colegio|\bescuela\b|\binstituto\b|\bcursos?\b|udemy|coursera|platzi|coderhouse/],
   ['Juegos y apuestas', /betano|bet365|betsson|betwarrior|\bbplay\b|codere|casino|bingo|loteria|quiniela/],
@@ -101,6 +103,8 @@ function doGet() {
     ? HtmlService.createHtmlOutput(PAGINA_HTML)
     : HtmlService.createHtmlOutputFromFile('Index');
   return pagina
+    // Para poder abrirla desde la aplicación instalada. La página se niega si la muestra cualquier otra.
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
     .setTitle('Orbe')
     .setFaviconUrl(ICONO)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
@@ -780,10 +784,13 @@ function camposCon_(objeto, camino) {
 
 /** Prepara la lista completa: hay cosas que solo se entienden mirando varios movimientos juntos. */
 function mostrarTodos_(filas, reglas) {
-  const vistas = ponerNombres_(filas).map(m => paraMostrar_(m, reglas));
+  const conNombre = ponerNombres_(filas);
+  const vistas = conNombre.map(m => paraMostrar_(m, reglas));
   cruzarReembolsos_(filas, vistas);
   aprenderDeLoCorregido_(filas, vistas);
+  cruzarVueltas_(filas, vistas);
   cruzarDevoluciones_(filas, vistas);
+  repartirPrestamos_(conNombre, vistas);
   vistas.forEach((v, i) => {
     v.dudosa = v.automatica && !v.fijo && !v.reserva && !v.rubro && v.moneda === 'ARS' && Math.abs(v.monto) >= PREGUNTAR_DESDE
       && (filas[i].tipo === 'payout' || /^(money_transfer|account_fund)$/.test(filas[i].operacion));
@@ -822,6 +829,55 @@ function aprenderDeLoCorregido_(filas, vistas) {
   });
 }
 
+/**
+ * Un depósito sin nombre que llega poco después de mandar plata a otra cuenta propia, y
+ * no la supera, es esa plata que vuelve. Si es grande, igual se pregunta.
+ */
+function cruzarVueltas_(filas, vistas) {
+  const idas = [];
+  vistas.forEach((v, i) => {
+    if (filas[i].tipo === 'payout' && v.clase === 'interno') idas.push({ v: v, ms: fechaMs_(v.fecha), resto: -v.monto * 1.03 });
+  });
+  vistas.map((v, i) => ({ v: v, m: filas[i], ms: fechaMs_(v.fecha) }))
+    .filter(x => x.v.automatica && x.v.clase === 'ingreso' && x.m.operacion === 'account_fund' && !x.v.conNombre)
+    .sort((a, b) => a.ms - b.ms)
+    .forEach(x => {
+      const ida = idas.filter(i => i.v.moneda === x.v.moneda && i.resto >= x.v.monto && x.ms >= i.ms && x.ms - i.ms <= DIAS_PARA_VOLVER * DIA)
+        .sort((a, b) => b.ms - a.ms)[0];
+      if (!ida) return;
+      ida.resto -= x.v.monto;
+      Object.assign(x.v, { clase: 'interno', categoria: ENTRE_CUENTAS, volvio: true });
+    });
+}
+
+/**
+ * De lo que te devuelven, primero se descuenta lo que habías prestado, aunque haya sido
+ * en otro mes. Solo lo que viene de más es ganancia, y cuenta como ingreso.
+ */
+function repartirPrestamos_(filas, vistas) {
+  const abiertos = [];
+  vistas.map((v, i) => ({ v: v, quien: normalizar_(filas[i].contraparte), ms: fechaMs_(v.fecha) }))
+    .filter(x => x.v.clase === 'prestamo')
+    .sort((a, b) => a.ms - b.ms)
+    .forEach(x => {
+      if (x.v.monto < 0) {
+        abiertos.push({ quien: x.quien, moneda: x.v.moneda, resto: -x.v.monto });
+        return;
+      }
+      // Mercado Pago no siempre dice a quién le prestaste: esos valen para cualquiera.
+      const suyos = abiertos.filter(p => p.moneda === x.v.moneda && (!p.quien || !x.quien || p.quien === x.quien));
+      if (!suyos.length) { x.v.sinOrigen = true; return; }
+      const exacto = suyos.filter(p => p.resto === x.v.monto);
+      let queda = x.v.monto;
+      exacto.concat(suyos).forEach(p => {
+        const parte = Math.min(p.resto, queda);
+        p.resto = redondear_(p.resto - parte);
+        queda = redondear_(queda - parte);
+      });
+      x.v.ganancia = queda;
+    });
+}
+
 /** Si alguien te transfirió alguna vez, ya sé cómo se llama cuando le transferís vos. */
 function ponerNombres_(filas) {
   const nombres = {};
@@ -830,8 +886,8 @@ function ponerNombres_(filas) {
 }
 
 /**
- * "clase" dice en qué cuenta entra: ingreso, gasto, prestamo o interno. Solo las dos
- * primeras cambian el resultado del mes. Una devolución de una compra es plata que
+ * "clase" dice en qué cuenta entra: ingreso, gasto, prestamo o interno. Las dos primeras
+ * cambian el resultado del mes, y de un préstamo, solo la ganancia. Una devolución de una compra es plata que
  * vuelve: baja el gasto en vez de sumar como ingreso.
  */
 function paraMostrar_(m, reglas) {

@@ -17,6 +17,7 @@ Para instalarla, seguí [INSTALAR.md](INSTALAR.md).
 | `src/Index.html` | La pantalla |
 | `src/appsscript.json` | Permisos, y acceso solo para el dueño |
 | `listo/Orbe.gs` | Todo junto en un archivo, para copiar y pegar |
+| `docs/` | El marco con ícono que se instala en el celular. No tiene datos |
 | `pruebas/` | Pruebas con un Google y un Mercado Pago simulados |
 
 ## Probar sin cuentas reales
@@ -40,7 +41,10 @@ en Google. No va en este repositorio, que es público, ni en la planilla.
   se marcan "Entre mis cuentas" y dejan de contar.
 - Mover plata a la reserva de Mercado Pago, o sacarla, no cuenta.
 - Una transferencia enviada de 200.000 o más, en múltiplos de 100.000, se toma como
-  préstamo: no es gasto, y lo que vuelve no es ingreso.
+  préstamo: no es gasto. De lo que devuelven se descuenta primero lo prestado, aunque
+  haya sido en otro mes, y solo lo que sobra cuenta como ganancia.
+- Un depósito sin nombre que llega poco después de mandar plata a otra cuenta propia,
+  y no la supera, se toma como esa plata que vuelve.
 - Si alguien transfiere su parte poco después de una compra, baja ese gasto.
 - Los depósitos de un banco pueden venir sin nombre: siguen la categoría que ya se
   eligió para otros de la misma cuenta o, si no se sabe la cuenta, de un monto parecido.
@@ -49,3 +53,11 @@ en Google. No va en este repositorio, que es público, ni en la planilla.
 - Lo que se elige a mano siempre manda sobre lo automático.
 - Pesos y dólares van por separado, sin convertir.
 - El dinero apartado por Mercado Pago no cuenta hasta que se cobra.
+
+## La aplicación del celular
+
+Google muestra las apps de Apps Script dentro de su propia página, y Chrome no deja
+instalar esa página sin su barra. Por eso `docs/` tiene un marco instalable, publicado
+con GitHub Pages, que abre la Orbe de cada uno adentro. El marco solo guarda la
+dirección, en el celular. Los datos no pasan por ahí: siguen en la cuenta de Google.
+Orbe permite que la muestre ese marco y se niega si la muestra cualquier otra página.
