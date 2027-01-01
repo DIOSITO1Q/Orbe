@@ -420,7 +420,7 @@ test('una planilla de la versión anterior se pone al día sin perder lo corregi
   assert.deepEqual([app.uno(-300000).categoria, app.uno(-300000).nota, app.uno(-300000).automatica], ['Préstamos a otros', '', false]);
   assert.equal(app.uno(-5000).categoria, 'Supermercado');
   assert.equal(Movimientos.celdas[0][13], 'persona');
-  assert.equal(app.propiedades.VERSION, '7');
+  assert.equal(app.propiedades.VERSION, '8');
   assert.deepEqual(app.mundo.errores, []);
 });
 

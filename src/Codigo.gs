@@ -27,7 +27,7 @@ const LOTE_DETALLES = 20;
 const INFORMES_A_LA_VEZ = 4;
 const MINUTOS_ENTRE_REVISIONES = 10;
 const RENGLONES_DE_REGISTRO = 300;
-const VERSION = '7';
+const VERSION = '8';
 
 // Lo único que Orbe abre de Gmail: los avisos de transferencias de este remitente.
 const AVISOS_BBVA = 'avisos@bbva.com.ar';

@@ -1,5 +1,33 @@
 # Cómo instalar Orbe
 
+Hay dos formas. Elegí una:
+
+- **[En el celular](#en-el-celular-android):** una aplicación de Android, sin PC. Es la más
+  fácil. Los datos quedan en el teléfono.
+- **[En tu cuenta de Google](#en-tu-cuenta-de-google):** lleva más pasos y una PC. Los datos
+  quedan en una planilla tuya, y también lee los avisos de BBVA.
+
+## En el celular (Android)
+
+1. **Solo en Samsung:** entrá a Ajustes, **Seguridad y privacidad**, **Bloqueador
+   automático**, y apagalo. Si no, el teléfono no deja instalar nada que no venga de una tienda.
+2. Abrí en el celular [este link](https://github.com/DIOSITO1Q/Orbe/raw/HEAD/listo/Orbe.apk).
+   Baja el archivo `Orbe.apk`. Tocalo para abrirlo.
+3. Android pregunta si Chrome puede instalar aplicaciones: permitilo. Si avisa que no
+   conoce la aplicación, es porque no está en Google Play: elegí instalarla igual.
+4. Abrí Orbe. Tocá **Conectar**, seguí los pasos de la pantalla y pegá tu Access Token de
+   Mercado Pago. No se lo mandes a nadie: con esa clave se puede operar tu cuenta.
+5. Volvé a prender el **Bloqueador automático**. Orbe sigue andando igual.
+
+Si tenés una copia de tus datos, tocá **Traer una copia** en la primera pantalla o en Ajustes.
+
+**Versiones nuevas:** Orbe avisa cuando hay una. En Ajustes, tocá **Actualizar**.
+
+**Si cambiás de teléfono:** antes, en Ajustes, tocá **Guardar una copia**. La clave de
+Mercado Pago no va en la copia, así que en el teléfono nuevo la cargás otra vez.
+
+## En tu cuenta de Google
+
 Se hace una sola vez. Los pasos 1 y 2 conviene hacerlos en la PC, porque el
 editor de Google es incómodo en el celular. Los pasos 3 y 4 se hacen en el celular.
 

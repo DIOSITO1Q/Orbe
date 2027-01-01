@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="orbe">Orbe</string>
+    <string name="cerrar">Cerrar</string>
+    <string name="no_abre">Orbe no pudo abrirse. Reiniciá el teléfono y probá de nuevo.</string>
+    <string name="sin_navegador">No encontré un navegador para abrir ese link.</string>
+    <string name="copia_lista">Copia guardada.</string>
+    <string name="copia_fallo">No pude guardar la copia.</string>
+</resources>

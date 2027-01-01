@@ -4,9 +4,13 @@ App personal de gastos para el celular. Trae sola los movimientos de Mercado Pag
 lee los avisos de transferencias de BBVA y muestra cuánto entró, cuánto se gastó y
 cuánto quedó cada mes.
 
-Corre en Google Apps Script, dentro de la cuenta de Google de su dueño. Los
-movimientos se guardan en una planilla privada de esa misma cuenta. No usa
-ningún otro servidor.
+Se puede usar de dos formas, con el mismo código:
+
+- Como aplicación de Android. Todo queda en el teléfono.
+- En Google Apps Script, dentro de la cuenta de Google de su dueño. Los movimientos
+  se guardan en una planilla privada de esa misma cuenta.
+
+No usa ningún otro servidor.
 
 Para instalarla, seguí [INSTALAR.md](INSTALAR.md).
 
@@ -18,6 +22,9 @@ Para instalarla, seguí [INSTALAR.md](INSTALAR.md).
 | `src/Index.html` | La pantalla |
 | `src/appsscript.json` | Permisos, y acceso solo para el dueño |
 | `listo/` | El código en un solo archivo, y los permisos, para copiar y pegar |
+| `android/` | La aplicación de Android: la pantalla, el servidor interno y el motor |
+| `listo/Orbe.apk` | La aplicación, para instalar |
+| `listo/celular*` | Lo que bajan las aplicaciones ya instaladas para actualizarse, con su firma |
 | `docs/` | El marco con ícono que se instala en el celular. No tiene datos |
 | `pruebas/` | Pruebas con un Google, un Gmail y un Mercado Pago simulados |
 
@@ -30,10 +37,30 @@ node herramientas/demo.mjs --vacia    # como la primera vez
 node herramientas/armar.mjs           # rehace la carpeta listo/
 ```
 
+## La aplicación de Android
+
+Muestra la misma página, y corre el mismo `Codigo.gs`, pero adentro del teléfono. Un
+servidor interno, que solo atiende a la propia aplicación, le da a `Codigo.gs` lo que en
+Google serían la planilla y los pedidos a internet. Hacia afuera habla solo con Mercado
+Pago y, para buscar versiones nuevas, con GitHub. El único permiso que pide es internet.
+
+Las versiones nuevas de la página y del motor se instalan desde Ajustes. La aplicación
+solo acepta las firmadas con una llave que no está en este repositorio.
+
+```
+node herramientas/armar-android.mjs <llaves> <herramientas>    # arma listo/Orbe.apk
+JSON_JAR=<json.jar> NODE_PATH=$(npm root -g) node --test pruebas/android/*.test.mjs
+```
+
+Para publicar una versión: subir `VERSION` en `src/Codigo.gs`, armar las dos (`armar.mjs`
+y `armar-android.mjs`) y subir los cambios. Si la página nueva necesita algo que la
+aplicación instalada no tiene, subir también `APLICACION` en `Novedades.java`: entonces
+pide bajar `Orbe.apk` de nuevo. Siempre con las mismas llaves, o no se puede instalar encima.
+
 ## La clave de Mercado Pago
 
 Se carga desde la app, en Ajustes. Queda en las propiedades privadas del usuario
-en Google. No va en este repositorio, que es público, ni en la planilla.
+en Google o, en la aplicación de Android, cifrada en el teléfono. No va en este repositorio, que es público, ni en la planilla.
 
 ## Los avisos de BBVA
 
