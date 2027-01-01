@@ -70,8 +70,8 @@ Con el permiso `gmail.readonly`, Orbe busca solo los avisos de transferencias de
 van o vienen de una cuenta propia, según el documento, no se anotan: ya figuran del lado
 de Mercado Pago. De cada transferencia suelen llegar dos mails y se cuenta una sola vez.
 
-Los pagos con tarjeta y los retiros del cajero no llegan por mail, así que no los ve. Sin
-el permiso, o si Gmail falla, lo demás sigue andando y Ajustes lo dice.
+Los pagos con tarjeta y los retiros del cajero todavía no los lee. BBVA puede avisar los
+pagos con tarjeta por mail, pero hay que activarlo en su Banca Online. Sin el permiso, o si Gmail falla, lo demás sigue andando y Ajustes lo dice.
 
 ## Cómo cuenta la plata
 
@@ -82,6 +82,13 @@ el permiso, o si Gmail falla, lo demás sigue andando y Ajustes lo dice.
 - Una transferencia enviada de 200.000 o más, en múltiplos de 100.000, se toma como
   préstamo: no es gasto. De lo que devuelven se descuenta primero lo prestado, aunque
   haya sido en otro mes, y solo lo que sobra cuenta como ganancia.
+- Si se le manda plata a una cuenta y esa misma cuenta la devuelve, o al revés, suma y
+  resta: no es gasto ni ingreso. Si vuelve una parte, baja lo que se mandó. Si vuelve
+  bastante más, se toma como préstamo y solo la diferencia es ganancia.
+- Mercado Pago no siempre dice a quién se le mandó. En ese caso se supone que volvió solo
+  si es el mismo monto, de 20.000 o más, y vuelve dentro de los tres días.
+- Un depósito sin nombre que se repite cuatro veces o más, de 100.000 o más, se toma como
+  sueldo, también si llegan dos juntos.
 - Un depósito sin nombre que llega poco después de mandar plata a otra cuenta propia,
   y no la supera, se toma como esa plata que vuelve.
 - Si alguien transfiere su parte poco después de una compra, baja ese gasto.

@@ -351,8 +351,9 @@ test('también baja el gasto si la salida se pagó por transferencia', () => {
   ]);
   assert.equal(app.uno(-58000).devuelto, 43000.5);
   assert.deepEqual([14500, 14000, 14500.5, 25000].map(n => [app.uno(n).clase, app.uno(n).rubro]), Array(4).fill(['gasto', 'Transferencias']));
-  // Una empresa, otro monto días después, o el mismo monto pero a las horas: no alcanza para suponerlo.
-  assert.deepEqual([9000, 20000, 40000].map(n => app.uno(n).clase), Array(3).fill('ingreso'));
+  // Una empresa, u otro monto días después: no alcanza para suponerlo. El mismo monto a las horas, sí.
+  assert.deepEqual([9000, 20000].map(n => app.uno(n).clase), ['ingreso', 'ingreso']);
+  assert.deepEqual([app.uno(40000).clase, app.uno(-40000).devuelto], ['gasto', 40000]);
   assert.equal(app.uno(-25000).devuelto, 25000);
 });
 
@@ -420,7 +421,7 @@ test('una planilla de la versión anterior se pone al día sin perder lo corregi
   assert.deepEqual([app.uno(-300000).categoria, app.uno(-300000).nota, app.uno(-300000).automatica], ['Préstamos a otros', '', false]);
   assert.equal(app.uno(-5000).categoria, 'Supermercado');
   assert.equal(Movimientos.celdas[0][13], 'persona');
-  assert.equal(app.propiedades.VERSION, '8');
+  assert.equal(app.propiedades.VERSION, '9');
   assert.deepEqual(app.mundo.errores, []);
 });
 
@@ -566,6 +567,70 @@ test('lo que vuelve de otra cuenta propia no es un ingreso', () => {
   assert.deepEqual([app.uno(180000).volvio, app.uno(180000).dudosa, app.uno(74000).dudosa], [true, true, false]);
 });
 
+const de = (id, otros) => pagoDe('money_transfer', 'Varios', { payer: { id }, collector_id: 1, ...otros });
+const a = id => pagoDe('money_transfer', 'Varios', { payer: { id: 1 }, collector_id: id });
+const resultado = app => Math.round((suma(movs(app), 'ingreso') + suma(movs(app), 'gasto') + movs(app).reduce((s, m) => s + (m.ganancia || 0), 0)) * 100) / 100;
+
+test('lo que va y vuelve de la misma cuenta suma y resta', () => {
+  const app = conMovimientos([
+    ['2026-12-01T10:00:00', -150500, a(811)],
+    ['2026-12-09T10:00:00', 150000, de(811), { pagador: 'Ana Pérez' }],
+    ['2026-12-10T10:00:00', -61000, a(822)],
+    ['2026-12-11T10:00:00', 21000, de(822), { pagador: 'Beto Gómez' }],
+    ['2026-12-12T10:00:00', 33000, de(833), { pagador: 'Carla Ruiz' }],
+    ['2026-12-12T20:00:00', -33000, a(833)],
+    ['2026-12-14T10:00:00', -45000, a(844)],
+    ['2026-12-14T20:00:00', 45000, de(855), { pagador: 'Dora Sosa' }],
+  ]);
+  assert.deepEqual([150000, 21000, 33000].map(n => [app.uno(n).clase, app.uno(n).dudosa]), Array(3).fill(['gasto', false]));
+  assert.deepEqual([-150500, -61000, -33000].map(n => app.uno(n).devuelto), [150000, 21000, 33000]);
+  // Mandarle a una persona y recibir de otra no es ida y vuelta, aunque sea el mismo monto.
+  assert.equal(app.uno(45000).clase, 'ingreso');
+  assert.equal(resultado(app), -500 - 40000);
+});
+
+test('si la misma persona devuelve bastante más, solo la diferencia es ganancia', () => {
+  const app = conMovimientos([
+    ['2026-12-01T10:00:00', -300000, a(811)],
+    ['2026-12-10T10:00:00', 200000, de(811), { pagador: 'Ana Pérez' }],
+    ['2026-12-20T10:00:00', 250000, de(811), { pagador: 'Ana Pérez' }],
+    ['2026-12-02T10:00:00', -130000, a(822)],
+    ['2026-12-05T10:00:00', 170000, de(822), { pagador: 'Beto Gómez' }],
+  ]);
+  assert.deepEqual([200000, 250000, 170000].map(n => [app.uno(n).clase, app.uno(n).ganancia]), [['prestamo', 0], ['prestamo', 150000], ['prestamo', 40000]]);
+  assert.equal(app.uno(-130000).clase, 'prestamo');
+  assert.equal(resultado(app), 190000);
+});
+
+test('sin saber a quién fue, supone que volvió solo si es el mismo monto y llega cerca', () => {
+  const app = conMovimientos([
+    ['2026-12-01T10:00:00', -870000, pagoDe('money_transfer')],
+    ['2026-12-02T09:00:00', 870000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+    ['2026-12-05T10:00:00', -52000, pagoDe('money_transfer')],
+    ['2026-12-09T10:00:00', 52000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+    ['2026-12-12T10:00:00', -47000, pagoDe('money_transfer')],
+    ['2026-12-13T10:00:00', 49000, pagoDe('money_transfer'), { pagador: 'Ana Pérez' }],
+    ['2026-12-15T10:00:00', -640000, undefined, { tipo: 'payout', destino: '0000003100000000000777' }],
+    ['2026-12-22T10:00:00', 625000, pagoDe('account_fund', 'Bank Transfer')],
+  ]);
+  assert.deepEqual([870000, 52000, 49000, 625000].map(n => app.uno(n).clase), ['gasto', 'ingreso', 'ingreso', 'interno']);
+  assert.deepEqual([app.uno(-870000).devuelto, app.uno(-640000).clase, app.uno(625000).dudosa], [870000, 'interno', true]);
+  app.llamar('apiEditar', { id: app.uno(870000).id, categoria: 'Otros ingresos', nota: '' });
+  assert.deepEqual([app.uno(870000).clase, app.uno(-870000).devuelto], ['ingreso', undefined]);
+});
+
+test('el depósito que se repite es el sueldo, y no la vuelta de un préstamo del mismo monto', () => {
+  const deposito = (dia, monto) => [dia, monto, pagoDe('account_fund', 'Bank Transfer')];
+  const app = conMovimientos([
+    deposito('2026-11-06T10:00:00', 210000), deposito('2026-11-13T10:00:00', 210000), deposito('2026-11-20T10:00:00', 420000),
+    deposito('2026-12-04T10:00:00', 210000), deposito('2026-12-11T10:00:00', 210000), deposito('2026-12-12T10:00:00', 160000),
+    ['2026-12-11T09:00:00', -210000, undefined, { tipo: 'payout', destino: '0000003100000000000777' }],
+  ]);
+  assert.deepEqual(movs(app).filter(m => m.monto > 0).map(m => m.categoria).sort(), [...Array(5).fill('Sueldo'), 'Transferencias recibidas']);
+  assert.equal(app.uno(-210000).clase, 'gasto');
+  assert.equal(app.uno(420000).dudosa, false);
+});
+
 test('la página se puede mostrar dentro de la aplicación instalada', () => {
   const { mundo } = crearApp(new MercadoPago());
   const pedido = {};
@@ -616,7 +681,7 @@ test('los avisos de BBVA se anotan una sola vez, sin lo que va a una cuenta prop
   assert.deepEqual(deBbva(app).map(m => [m.fecha, m.monto, m.clase, m.titulo]), [
     ['2026-12-20T16:42:00', -640000, 'gasto', 'Juana Muñoz'],
     ['2026-12-22T09:00:00', -1234.56, 'gasto', 'Juana Muñoz'],
-    ['2026-12-23T12:30:00', 30000, 'ingreso', 'Juana Muñoz'],
+    ['2026-12-23T12:30:00', 30000, 'gasto', 'Juana Muñoz'], // Volvió una parte de lo que le mandó.
   ]);
   assert.equal(correo.abiertos.some(a => /seguridad/.test(a)), false, 'no abre otros mails');
   const e = app.llamar('apiDatos').datos.estado;

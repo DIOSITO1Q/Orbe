@@ -27,7 +27,7 @@ const LOTE_DETALLES = 20;
 const INFORMES_A_LA_VEZ = 4;
 const MINUTOS_ENTRE_REVISIONES = 10;
 const RENGLONES_DE_REGISTRO = 300;
-const VERSION = '8';
+const VERSION = '9';
 
 // Lo único que Orbe abre de Gmail: los avisos de transferencias de este remitente.
 const AVISOS_BBVA = 'avisos@bbva.com.ar';
@@ -69,6 +69,12 @@ const EMPRESA = /\b(s\.? ?a\.?( ?s\.?)?|s\.? ?r\.? ?l\.?|ltda?|llc|inc|sucursal|
 const PREGUNTAR_DESDE = 100000;
 // Lo que mandás a otra cuenta tuya puede volver sin nombre: hasta cuándo lo espero.
 const DIAS_PARA_VOLVER = 20;
+// Si no se sabe a quién fue, tiene que volver el mismo monto y más cerca en el tiempo.
+const DIAS_SIN_SABER_QUIEN = 3;
+// Entre amigos, los montos chicos se repiten por casualidad.
+const VUELTA_MINIMA = 20000;
+// Un depósito sin nombre que se repite tantas veces es un sueldo.
+const VECES_DE_SUELDO = 4;
 
 // Palabras que delatan el rubro de un gasto. Se comparan sin acentos, signos ni mayúsculas.
 const PALABRAS = [
@@ -814,11 +820,13 @@ function mostrarTodos_(filas, reglas) {
   contarAbiertos_(filas, vistas, reglas);
   cruzarReembolsos_(filas, vistas);
   aprenderDeLoCorregido_(filas, vistas);
+  reconocerSueldo_(filas, vistas);
   cruzarVueltas_(filas, vistas);
+  cruzarIdaYVuelta_(filas, vistas);
   cruzarDevoluciones_(filas, vistas);
   repartirPrestamos_(conNombre, vistas);
   vistas.forEach((v, i) => {
-    v.dudosa = v.automatica && !v.fijo && !v.reserva && !v.rubro && v.moneda === 'ARS' && Math.abs(v.monto) >= PREGUNTAR_DESDE
+    v.dudosa = v.automatica && !v.fijo && !v.reserva && !v.rubro && !v.habitual && !v.sabido && v.moneda === 'ARS' && Math.abs(v.monto) >= PREGUNTAR_DESDE
       && ((v.sinConfirmar && !v.conNombre) || filas[i].tipo === 'payout' || /^(money_transfer|account_fund)$/.test(filas[i].operacion));
   });
   return vistas;
@@ -928,6 +936,94 @@ function cruzarVueltas_(filas, vistas) {
       ida.resto -= x.v.monto;
       Object.assign(x.v, { clase: 'interno', categoria: ENTRE_CUENTAS, volvio: true });
     });
+}
+
+/**
+ * El sueldo suele llegar como un depósito sin nombre, siempre del mismo monto o de dos
+ * juntos. Si además se sabe de qué cuenta viene, vale para todo lo que llega de ahí.
+ */
+function reconocerSueldo_(filas, vistas) {
+  const depositos = vistas.map((v, i) => ({ v: v, persona: filas[i].persona, operacion: filas[i].operacion }))
+    .filter(x => x.operacion === 'account_fund' && x.v.automatica && x.v.clase === 'ingreso' && x.v.moneda === 'ARS' && !x.v.conNombre);
+  const veces = {};
+  depositos.filter(x => x.v.monto >= PREGUNTAR_DESDE).forEach(x => { (veces[x.v.monto] = veces[x.v.monto] || []).push(x); });
+  Object.keys(veces).forEach(k => {
+    const iguales = veces[k];
+    if (iguales.length < VECES_DE_SUELDO || new Set(iguales.map(x => x.v.fecha.slice(0, 7))).size < 2) return;
+    const cuentas = new Set(iguales.map(x => x.persona).filter(Boolean));
+    depositos.forEach(x => {
+      const es = x.persona ? cuentas.has(x.persona) : x.v.monto === Number(k) || x.v.monto === 2 * Number(k);
+      if (es) Object.assign(x.v, { categoria: 'Sueldo', habitual: true });
+    });
+  });
+}
+
+/**
+ * Plata que va y vuelve: si le mandás a una cuenta y esa misma cuenta te la devuelve, suma y
+ * resta, así que no gastaste ni ganaste. Cuando Mercado Pago no dice a quién le mandaste,
+ * lo supongo solo si es el mismo monto y vuelve en pocos días. Lo que se eligió a mano manda.
+ */
+function cruzarIdaYVuelta_(filas, vistas) {
+  const idas = [];
+  vistas.forEach((v, i) => {
+    if (!(v.monto < 0) || !esTransferencia_(filas[i]) || (v.clase !== 'gasto' && v.clase !== 'prestamo')) return;
+    idas.push({ v: v, m: filas[i], ms: fechaMs_(v.fecha), resto: -v.monto });
+  });
+  vistas.map((v, i) => ({ v: v, m: filas[i], ms: fechaMs_(v.fecha), monto: v.monto }))
+    .filter(x => x.v.automatica && x.v.clase === 'ingreso' && !x.v.habitual && !EMPRESA.test(normalizar_(x.v.titulo))
+      && (x.m.operacion === 'money_transfer' || x.m.operacion === 'account_fund'))
+    .sort((a, b) => a.ms - b.ms)
+    .forEach(x => {
+      const cerca = idas.filter(i => i.v.moneda === x.v.moneda && i.resto > 0).map(i => ({ i: i, pasaron: x.ms - i.ms }))
+        .sort((a, b) => (b.i.resto === x.monto) - (a.i.resto === x.monto) || Math.abs(a.pasaron) - Math.abs(b.pasaron));
+      const suyas = cerca.filter(c => x.m.persona && c.i.m.persona === x.m.persona);
+
+      // Le habías prestado: de cuánto es ganancia se encarga repartirPrestamos_.
+      const prestamo = suyas.filter(c => c.i.v.clase === 'prestamo' && c.pasaron > 0 && x.monto * 10 >= c.i.resto)[0];
+      if (prestamo) {
+        prestamo.i.resto = Math.max(0, prestamo.i.resto - x.monto);
+        Object.assign(x.v, { clase: 'prestamo', categoria: PRESTAMOS, sabido: true });
+        return;
+      }
+      const gastos = suyas.filter(c => c.i.v.clase === 'gasto' && c.pasaron >= -DIAS_SIN_SABER_QUIEN * DIA && c.pasaron <= DIAS_PARA_VOLVER * DIA);
+      const mandado = gastos.reduce((suma, c) => suma + c.i.resto, 0);
+      if (mandado && x.monto <= mandado * 1.05) { devolver_(x, gastos.map(c => c.i)); x.v.sabido = true; return; }
+      // Volvió bastante más de lo que se había ido: fue un préstamo, aunque no fuera redondo.
+      const antes = gastos.filter(c => c.pasaron > 0 && c.i.v.automatica);
+      if (antes.reduce((suma, c) => suma + c.i.resto, 0) >= PREGUNTAR_DESDE) {
+        antes.forEach(c => { c.i.resto = 0; Object.assign(c.i.v, { clase: 'prestamo', categoria: PRESTAMOS, volvioConMas: true }); });
+        Object.assign(x.v, { clase: 'prestamo', categoria: PRESTAMOS });
+        return;
+      }
+
+      const sinSaber = cerca.filter(c => c.i.v.clase === 'gasto' && !(x.m.persona && c.i.m.persona) && c.i.resto === -c.i.v.monto);
+      if (x.m.operacion === 'account_fund') {
+        // Los bancos no mandan el nombre y pueden descontar algo. Lo grande igual se pregunta.
+        const ida = sinSaber.filter(c => c.i.m.tipo === 'payout' && c.i.v.automatica && c.pasaron >= 0 && x.monto <= c.i.resto
+          && (x.monto === c.i.resto ? c.pasaron <= DIAS_SIN_SABER_QUIEN * DIA
+            : x.monto >= PREGUNTAR_DESDE && x.monto >= c.i.resto * 0.95 && c.pasaron <= DIAS_PARA_VOLVER * DIA))[0];
+        if (!ida) return;
+        ida.i.resto = 0;
+        [ida.i.v, x.v].forEach(v => Object.assign(v, { clase: 'interno', categoria: ENTRE_CUENTAS, volvio: true }));
+        return;
+      }
+      const igual = x.monto >= VUELTA_MINIMA && sinSaber.filter(c => Math.abs(c.i.resto - x.monto) <= 1 && c.pasaron >= -3 * HORA && c.pasaron <= DIAS_SIN_SABER_QUIEN * DIA)[0];
+      if (igual) devolver_(x, [igual.i]);
+    });
+}
+
+/** Descuenta de lo mandado lo que volvió, empezando por lo más parecido. */
+function devolver_(x, idas) {
+  let queda = x.monto;
+  idas.forEach((ida, n) => {
+    // Si volvió apenas más, la diferencia queda en la última.
+    const parte = n === idas.length - 1 ? queda : Math.min(ida.resto, queda);
+    if (!parte) return;
+    queda = redondear_(queda - parte);
+    ida.resto = Math.max(0, redondear_(ida.resto - parte));
+    ida.v.devuelto = redondear_((ida.v.devuelto || 0) + parte);
+  });
+  Object.assign(x.v, { clase: 'gasto', categoria: ME_DEVOLVIERON, rubro: idas[0].v.categoria, compra: idas[0].v.titulo, ida: true });
 }
 
 /**
@@ -1048,12 +1144,12 @@ function cruzarDevoluciones_(filas, vistas) {
     // Muchos lugares se pagan por transferencia: también vale, pero con menos tiempo.
     const transferencia = esTransferencia_(filas[i]);
     if (!transferencia && !v.sinConfirmar && !(filas[i].tipo === 'payment' && /^(regular|recurring|pos)_payment$/.test(filas[i].operacion))) return;
-    compras.push({ v: v, ms: fechaMs_(v.fecha), total: -v.monto, resto: -v.monto, partes: [], transferencia: transferencia, espera: transferencia ? 3 * HORA : 3 * DIA,
+    compras.push({ v: v, ms: fechaMs_(v.fecha), total: -v.monto, resto: -v.monto - (v.devuelto || 0), partes: [], transferencia: transferencia, espera: transferencia ? 3 * HORA : 3 * DIA,
       seComparte: SE_COMPARTE.indexOf(v.categoria) >= 0 || (transferencia && v.categoria === 'Transferencias') });
   });
   vistas
     .map((v, i) => ({ v: v, m: filas[i], ms: fechaMs_(v.fecha), monto: v.monto }))
-    .filter(d => d.monto > 0 && (d.v.categoria === ME_DEVOLVIERON
+    .filter(d => d.monto > 0 && !d.v.ida && (d.v.categoria === ME_DEVOLVIERON
       || (d.v.automatica && d.v.clase === 'ingreso' && d.m.operacion === 'money_transfer' && d.v.conNombre && !EMPRESA.test(normalizar_(d.v.titulo)))))
     .sort((a, b) => a.ms - b.ms)
     .forEach(d => {
@@ -1711,6 +1807,8 @@ const PAGINA_HTML = [
   "  td { text-align: right; padding: 9px 0; border-top: 1px solid var(--linea); white-space: nowrap; }",
   "  th:first-child, td:first-child { text-align: left; }",
   "  tfoot td { font-weight: 650; }",
+  "  /* Para que las cuatro columnas entren sin correr la tabla. */",
+  "  @media (max-width: 420px) { table { font-size: 13px; } td small { font-size: 11px; } td + td, th + th { padding-left: 6px !important; } }",
   "",
   "  .filtros { display: flex; gap: 8px; margin: 4px 0 12px; flex-wrap: wrap; }",
   "  .chip { min-height: 40px; padding: 0 15px; border-radius: 20px; background: var(--tarjeta); font-size: 15px; box-shadow: var(--sombra); }",
@@ -2034,6 +2132,7 @@ const PAGINA_HTML = [
   "    var previo = resumir(delMes(sumarMes(ver.mes, -1), actual ? hoy : 0));",
   "    var conQue = actual ? 'a esta altura de ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1] : 'en ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1];",
   "    return [",
+  "      tarjetaCopia(),",
   "      tarjetaResultado(r, previo, conQue, actual),",
   "      tarjetaSueldo(r, actual),",
   "      tarjetaRubros(r),",
@@ -2043,6 +2142,15 @@ const PAGINA_HTML = [
   "      tarjetaDatos(r, actual, hoy),",
   "      tarjetaTabla(),",
   "    ];",
+  "  }",
+  "",
+  "  /** En el celular, sin lo que ya se corrigió en la PC los totales no dan igual. */",
+  "  function tarjetaCopia() {",
+  "    if (!celular || datos.movimientos.some(function (m) { return !m.automatica && !m.manual; })) return null;",
+  "    return el('section', { 'class': 'tarjeta' },",
+  "      el('h2', {}, 'Falta traer tu copia'),",
+  "      el('p', { 'class': 'suave' }, 'Si ya usabas Orbe en la PC, traé la copia de tus datos. Ahí está lo que ya aclaraste: tu sueldo, los préstamos y tus otras cuentas. Sin eso, lo que entró y lo que gastaste puede dar de más.'),",
+  "      el('button', { 'class': 'boton', al: { click: traerCopia } }, 'Traer una copia'));",
   "  }",
   "",
   "  function tarjetaResultado(r, previo, conQue, actual) {",
@@ -2359,7 +2467,7 @@ const PAGINA_HTML = [
   "        el('h2', {}, 'BBVA'),",
   "        el('p', {}, !e.avisos ? 'Orbe puede leer los avisos de transferencias que BBVA te manda por mail. Falta darle el permiso.'",
   "          : e.avisos.error || (e.avisos.hasta ? 'Leo los avisos de transferencias que te manda por mail. Última vez: ' + haceCuanto(e.avisos.hasta).toLowerCase().replace('al día', 'recién') + '.' : 'Listo para leer los avisos. Tocá \"Actualizar ahora\".')),",
-  "        el('p', { 'class': 'suave chico', style: 'margin-top:4px' }, 'No abro ningún otro mail. BBVA no avisa por mail lo que pagás con la tarjeta ni lo que sacás del cajero: eso cargalo a mano.'),",
+  "        el('p', { 'class': 'suave chico', style: 'margin-top:4px' }, 'No abro ningún otro mail. Todavía no leo los avisos de lo que pagás con la tarjeta ni de lo que sacás del cajero: eso cargalo a mano.'),",
   "        (!e.avisos || /permiso/.test(e.avisos.error)) && el('a', { 'class': 'boton segundo', href: GUIA + '#avisos-de-bbva-pc', target: '_blank', rel: 'noopener' }, 'Ver cómo se activa')));",
   "    }",
   "    if (!instalada) {",
@@ -2490,12 +2598,16 @@ const PAGINA_HTML = [
   "    if (m.sinConfirmar) return 'Mercado Pago ya descontó esta plata de tu saldo, pero todavía no confirmó el pago. Si lo confirma o la devuelve, se corrige solo.';",
   "    if (m.reserva) return 'Es plata tuya que movés con tu reserva. No se cuenta como gasto ni como ingreso.';",
   "    if (m.aprendida) return 'Le puse \"' + m.categoria + '\" porque así marcaste otros depósitos parecidos.';",
+  "    if (m.habitual) return 'Lo tomé como tu sueldo porque este depósito se repite. Si no lo es, cambiá la categoría.';",
+  "    if (m.ida) return 'Lo tomé como plata que fue y volvió, porque cerca de esa fecha mandaste ' + (m.sabido ? 'plata a esa misma persona' : 'el mismo monto') + '. Suma y resta, así que no es un ingreso. Si no fue eso, cambiá la categoría.';",
   "    if (m.compra) return 'Lo tomé como la devolución de ' + deQue(m.compra) + ', así que baja ese gasto. Si no fue eso, cambiá la categoría.';",
   "    if (m.devuelto) return 'Te devolvieron ' + plata(m.devuelto, m.moneda) + '. Te terminó costando ' + plata(costo(m), m.moneda) + '.';",
+  "    if (m.volvio && m.monto < 0) return 'Lo tomé como plata tuya que fue a otra cuenta y volvió. Si no fue eso, cambiá la categoría.';",
   "    if (m.volvio) return 'Lo tomé como plata tuya que volvió, porque un poco antes habías mandado esa plata a otra cuenta tuya. Si no fue eso, cambiá la categoría.';",
   "    if (m.sinOrigen) return 'No encontré un préstamo anterior, así que no lo cuento como ganancia.';",
   "    if (m.ganancia > 0) return 'De acá, ' + plata(m.ganancia, m.moneda) + ' son ganancia: es lo que sobró después de descontar lo que habías prestado.';",
   "    if (m.clase === 'prestamo' && m.monto > 0) return 'Es parte de lo que habías prestado. Va a haber ganancia cuando te devuelvan más de lo que diste.';",
+  "    if (m.volvioConMas) return 'Lo tomé como préstamo porque esa persona te devolvió más de lo que le mandaste. Si no lo fue, cambiá la categoría.';",
   "    if (m.automatica && m.clase === 'prestamo') return 'Lo tomé como préstamo porque es una transferencia de un monto redondo. Si no lo fue, cambiá la categoría.';",
   "    return '';",
   "  }",

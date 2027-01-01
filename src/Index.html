@@ -128,6 +128,8 @@
   td { text-align: right; padding: 9px 0; border-top: 1px solid var(--linea); white-space: nowrap; }
   th:first-child, td:first-child { text-align: left; }
   tfoot td { font-weight: 650; }
+  /* Para que las cuatro columnas entren sin correr la tabla. */
+  @media (max-width: 420px) { table { font-size: 13px; } td small { font-size: 11px; } td + td, th + th { padding-left: 6px !important; } }
 
   .filtros { display: flex; gap: 8px; margin: 4px 0 12px; flex-wrap: wrap; }
   .chip { min-height: 40px; padding: 0 15px; border-radius: 20px; background: var(--tarjeta); font-size: 15px; box-shadow: var(--sombra); }
@@ -451,6 +453,7 @@
     var previo = resumir(delMes(sumarMes(ver.mes, -1), actual ? hoy : 0));
     var conQue = actual ? 'a esta altura de ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1] : 'en ' + MESES[+sumarMes(ver.mes, -1).slice(5) - 1];
     return [
+      tarjetaCopia(),
       tarjetaResultado(r, previo, conQue, actual),
       tarjetaSueldo(r, actual),
       tarjetaRubros(r),
@@ -460,6 +463,15 @@
       tarjetaDatos(r, actual, hoy),
       tarjetaTabla(),
     ];
+  }
+
+  /** En el celular, sin lo que ya se corrigió en la PC los totales no dan igual. */
+  function tarjetaCopia() {
+    if (!celular || datos.movimientos.some(function (m) { return !m.automatica && !m.manual; })) return null;
+    return el('section', { 'class': 'tarjeta' },
+      el('h2', {}, 'Falta traer tu copia'),
+      el('p', { 'class': 'suave' }, 'Si ya usabas Orbe en la PC, traé la copia de tus datos. Ahí está lo que ya aclaraste: tu sueldo, los préstamos y tus otras cuentas. Sin eso, lo que entró y lo que gastaste puede dar de más.'),
+      el('button', { 'class': 'boton', al: { click: traerCopia } }, 'Traer una copia'));
   }
 
   function tarjetaResultado(r, previo, conQue, actual) {
@@ -776,7 +788,7 @@
         el('h2', {}, 'BBVA'),
         el('p', {}, !e.avisos ? 'Orbe puede leer los avisos de transferencias que BBVA te manda por mail. Falta darle el permiso.'
           : e.avisos.error || (e.avisos.hasta ? 'Leo los avisos de transferencias que te manda por mail. Última vez: ' + haceCuanto(e.avisos.hasta).toLowerCase().replace('al día', 'recién') + '.' : 'Listo para leer los avisos. Tocá "Actualizar ahora".')),
-        el('p', { 'class': 'suave chico', style: 'margin-top:4px' }, 'No abro ningún otro mail. BBVA no avisa por mail lo que pagás con la tarjeta ni lo que sacás del cajero: eso cargalo a mano.'),
+        el('p', { 'class': 'suave chico', style: 'margin-top:4px' }, 'No abro ningún otro mail. Todavía no leo los avisos de lo que pagás con la tarjeta ni de lo que sacás del cajero: eso cargalo a mano.'),
         (!e.avisos || /permiso/.test(e.avisos.error)) && el('a', { 'class': 'boton segundo', href: GUIA + '#avisos-de-bbva-pc', target: '_blank', rel: 'noopener' }, 'Ver cómo se activa')));
     }
     if (!instalada) {
@@ -907,12 +919,16 @@
     if (m.sinConfirmar) return 'Mercado Pago ya descontó esta plata de tu saldo, pero todavía no confirmó el pago. Si lo confirma o la devuelve, se corrige solo.';
     if (m.reserva) return 'Es plata tuya que movés con tu reserva. No se cuenta como gasto ni como ingreso.';
     if (m.aprendida) return 'Le puse "' + m.categoria + '" porque así marcaste otros depósitos parecidos.';
+    if (m.habitual) return 'Lo tomé como tu sueldo porque este depósito se repite. Si no lo es, cambiá la categoría.';
+    if (m.ida) return 'Lo tomé como plata que fue y volvió, porque cerca de esa fecha mandaste ' + (m.sabido ? 'plata a esa misma persona' : 'el mismo monto') + '. Suma y resta, así que no es un ingreso. Si no fue eso, cambiá la categoría.';
     if (m.compra) return 'Lo tomé como la devolución de ' + deQue(m.compra) + ', así que baja ese gasto. Si no fue eso, cambiá la categoría.';
     if (m.devuelto) return 'Te devolvieron ' + plata(m.devuelto, m.moneda) + '. Te terminó costando ' + plata(costo(m), m.moneda) + '.';
+    if (m.volvio && m.monto < 0) return 'Lo tomé como plata tuya que fue a otra cuenta y volvió. Si no fue eso, cambiá la categoría.';
     if (m.volvio) return 'Lo tomé como plata tuya que volvió, porque un poco antes habías mandado esa plata a otra cuenta tuya. Si no fue eso, cambiá la categoría.';
     if (m.sinOrigen) return 'No encontré un préstamo anterior, así que no lo cuento como ganancia.';
     if (m.ganancia > 0) return 'De acá, ' + plata(m.ganancia, m.moneda) + ' son ganancia: es lo que sobró después de descontar lo que habías prestado.';
     if (m.clase === 'prestamo' && m.monto > 0) return 'Es parte de lo que habías prestado. Va a haber ganancia cuando te devuelvan más de lo que diste.';
+    if (m.volvioConMas) return 'Lo tomé como préstamo porque esa persona te devolvió más de lo que le mandaste. Si no lo fue, cambiá la categoría.';
     if (m.automatica && m.clase === 'prestamo') return 'Lo tomé como préstamo porque es una transferencia de un monto redondo. Si no lo fue, cambiá la categoría.';
     return '';
   }

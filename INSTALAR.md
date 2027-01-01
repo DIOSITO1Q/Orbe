@@ -15,11 +15,13 @@ Hay dos formas. Elegí una:
    Baja el archivo `Orbe.apk`. Tocalo para abrirlo.
 3. Android pregunta si Chrome puede instalar aplicaciones: permitilo. Si avisa que no
    conoce la aplicación, es porque no está en Google Play: elegí instalarla igual.
-4. Abrí Orbe. Tocá **Conectar**, seguí los pasos de la pantalla y pegá tu Access Token de
+4. Abrí Orbe. Si ya lo usabas en la PC, tocá primero **Traer una copia** y elegí el archivo
+   de tus datos: ahí está lo que ya aclaraste, y sin eso los totales pueden dar de más.
+   Después tocá **Conectar**, seguí los pasos de la pantalla y pegá tu Access Token de
    Mercado Pago. No se lo mandes a nadie: con esa clave se puede operar tu cuenta.
 5. Volvé a prender el **Bloqueador automático**. Orbe sigue andando igual.
 
-Si tenés una copia de tus datos, tocá **Traer una copia** en la primera pantalla o en Ajustes.
+La copia también se puede traer más tarde, desde Ajustes. No borra nada.
 
 **Versiones nuevas:** Orbe avisa cuando hay una. En Ajustes, tocá **Actualizar**.
 
@@ -114,8 +116,8 @@ borrar nada.
 
 Si es la primera vez que instalás Orbe, alcanza con los pasos 1 a 3.
 
-Lo que BBVA no avisa por mail, como los pagos con tarjeta o la plata que sacás del
-cajero, Orbe no lo ve. Eso se carga a mano con el botón **Cargar**.
+Orbe todavía no lee los pagos con tarjeta ni la plata que sacás del cajero. Eso se carga
+a mano con el botón **Cargar**.
 
 ## Si algo falla
 
