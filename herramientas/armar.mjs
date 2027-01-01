@@ -15,4 +15,6 @@ writeFileSync(new URL('Orbe.gs', salida), codigo.trimEnd()
   + '\n\n/* La página. Se genera con herramientas/armar.mjs: no la edites acá. */\nconst PAGINA_HTML = [\n'
   + renglones.join(',\n') + ',\n].join(\'\\n\');\n');
 
-console.log('Listo: listo/Orbe.gs');
+writeFileSync(new URL('appsscript.json', salida), leer('appsscript.json'));
+
+console.log('Listo: listo/Orbe.gs y listo/appsscript.json');

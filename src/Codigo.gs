@@ -27,7 +27,11 @@ const LOTE_DETALLES = 20;
 const INFORMES_A_LA_VEZ = 4;
 const MINUTOS_ENTRE_REVISIONES = 10;
 const RENGLONES_DE_REGISTRO = 300;
-const VERSION = '6';
+const VERSION = '7';
+
+// Lo único que Orbe abre de Gmail: los avisos de transferencias de este remitente.
+const AVISOS_BBVA = 'avisos@bbva.com.ar';
+const MINUTOS_DE_ESPERA_DE_AVISOS = 15;
 
 const COLUMNAS = ['id', 'fecha', 'origen', 'moneda', 'monto', 'tipo', 'ref',
   'detalle', 'contraparte', 'operacion', 'detallado', 'categoria', 'nota', 'persona'];
@@ -205,6 +209,7 @@ function apiActualizar() {
     encolarNuevos_(estado, Date.now());
     retomarHuecos_(estado);
     paso_(estado);
+    leerAvisos_(estado);
     guardarEstado_(estado);
     return estadoPublico_(estado);
   }));
@@ -238,6 +243,10 @@ function actualizacionAutomatica() {
     const estado = leerEstado_();
     if (!clave_() || estado.claveMala) return;
     if (Date.now() - estado.ultimoPedido >= HORAS_ENTRE_ACTUALIZACIONES * HORA) encolarNuevos_(estado, Date.now());
+    if (Date.now() - estado.avisos.cuando >= HORAS_ENTRE_ACTUALIZACIONES * HORA) {
+      leerAvisos_(estado);
+      guardarEstado_(estado);
+    }
     while (trabajando_(estado)) {
       const avanzo = paso_(estado);
       guardarEstado_(estado);
@@ -702,10 +711,7 @@ function completarDetalles_(estado) {
     estado.sinDetalle = pendientes.length;
     revisarRespuesta_({ codigo: 401 }, 'ver los pagos');
   }
-  if (!estado.yo) {
-    const yo = pedirMP_('get', '/users/me').json || {};
-    estado.yo = { id: String(yo.id || ''), documento: soloNumeros_((yo.identification || {}).number) };
-  }
+  quienSoy_(estado);
   lote.forEach((i, n) => {
     const codigo = respuestas[n].getResponseCode();
     if (codigo === 429 || codigo >= 500) { estado.sinDetalle++; return; }
@@ -730,6 +736,15 @@ function completarDetalles_(estado) {
     hoja.getRange(desde + 2, COLUMNAS.indexOf(campos[0]) + 1, tocadas.length, campos.length)
       .setValues(tocadas.map(m => campos.map(c => m[c])));
   });
+}
+
+/** Mi número de usuario y mi documento, para reconocer lo que va o viene de otra cuenta mía. */
+function quienSoy_(estado) {
+  if (!estado.yo) {
+    const yo = pedirMP_('get', '/users/me').json || {};
+    estado.yo = { id: String(yo.id || ''), documento: soloNumeros_((yo.identification || {}).number) };
+  }
+  return estado.yo;
 }
 
 /** Los que falta consultar: los pagos nuevos y lo que quedó apartado sin confirmarse. */
@@ -1095,6 +1110,169 @@ function esGenerico_(detalle) {
   return !detalle || /^(varios|producto|pago|payment|bank transfer|transferencia|money transfer|venta presencial)$/i.test(detalle.trim());
 }
 
+/* ---------------------------------------------------------- Avisos de BBVA */
+
+function puedeLeerAvisos_() {
+  return typeof Gmail !== 'undefined';
+}
+
+/**
+ * BBVA no deja conectar cuentas personales, pero avisa por mail cada transferencia. Lo que
+ * va a otra cuenta mía, o viene de ahí, no se anota: ya figura del lado de Mercado Pago.
+ * Una falla acá no frena lo demás.
+ */
+function leerAvisos_(estado) {
+  if (!puedeLeerAvisos_()) return;
+  const ahora = Date.now();
+  const avisos = estado.avisos;
+  avisos.cuando = ahora;
+  avisos.error = '';
+  try {
+    const desde = avisos.hasta ? avisos.hasta - 3 * DIA : ahora - 366 * DIA;
+    const leidos = [];
+    let pagina = '';
+    do {
+      const r = Gmail.Users.Messages.list('me', Object.assign({
+        q: 'from:' + AVISOS_BBVA + ' {subject:"realizaste una transferencia" subject:"transferencia inmediata"} after:' + Math.floor(desde / 1000), maxResults: 100,
+      }, pagina ? { pageToken: pagina } : {}));
+      (r.messages || []).forEach(m => {
+        const aviso = leerAviso_(Gmail.Users.Messages.get('me', m.id, { format: 'full' }));
+        if (aviso) leidos.push(aviso);
+      });
+      pagina = r.nextPageToken || '';
+    } while (pagina);
+
+    if (estado.yo && !estado.yo.documento) estado.yo = null;
+    const yo = quienSoy_(estado);
+    if (!yo.documento) throw aviso_('Mercado Pago no me dijo tu documento, así que no puedo separar lo que te mandás a vos.');
+    const ajenos = leidos.filter(a => !esMio_(a.documento, yo));
+    const nuevos = agregarMovimientos_(avisosAMovimientos_(ajenos, ahora)).nuevos;
+    if (nuevos) anotar_('BBVA: ' + nuevos + ' transferencias nuevas, de ' + leidos.length + ' avisos leídos');
+    avisos.hasta = ahora;
+  } catch (e) {
+    avisos.error = e.esAviso ? e.message
+      : /permi|autori|authori|scope|insufficient|disabled|not been used/i.test(String(e.message)) ? 'Falta darle permiso para leer los avisos.'
+      : 'No pude leer los avisos. Vuelvo a probar en un rato.';
+    anotar_('BBVA: ' + (e.message || e));
+  }
+}
+
+/** Saca los datos de un aviso. Devuelve null si no es de una transferencia. */
+function leerAviso_(mensaje) {
+  const titulo = campo => ((mensaje.payload.headers || []).filter(h => h.name.toLowerCase() === campo)[0] || {}).value || '';
+  const remitente = (titulo('from').match(/<([^>]+)>/) || [0, titulo('from')])[1].trim().toLowerCase();
+  if (remitente !== AVISOS_BBVA) return null;
+  const celdas = celdasDe_(cuerpoDe_(mensaje.payload));
+  const campos = {};
+  // El mail trae los datos dos veces: en dos columnas y, al final, de a uno. Vale lo último.
+  celdas.forEach((c, i) => {
+    const campo = CAMPOS_DE_AVISO[normalizar_(c)];
+    const valor = celdas.slice(i + 1).filter(x => !CAMPOS_DE_AVISO[normalizar_(x)])[0];
+    if (campo && valor) campos[campo] = valor;
+  });
+  const entra = /acreditada/.test(normalizar_(titulo('subject')));
+  const dia = (campos.fecha || '').match(/^(\d{2})\/(\d{2})\/(\d{4})(?:\D+(\d{2}:\d{2}))?/);
+  const monto = Math.abs(numero_((campos.importe || '').replace(/[^\d.,]/g, '')));
+  if (!dia || !monto || !campos.documento) {
+    anotar_('BBVA: no entendí un aviso del ' + isoLocal_(Number(mensaje.internalDate)).slice(0, 10) + ', "' + textoSeguro_(titulo('subject')) + '"');
+    return null;
+  }
+  const fecha = [dia[3], dia[2], dia[1]].join('-');
+  const llego = isoLocal_(Number(mensaje.internalDate));
+  return {
+    llego: Number(mensaje.internalDate),
+    fecha: fecha + 'T' + (dia[4] ? dia[4] + ':00' : llego.slice(0, 10) === fecha ? llego.slice(11, 19) : '12:00:00'),
+    monto: entra ? monto : -monto,
+    moneda: /US?D|U\$S/i.test(campos.importe) ? 'USD' : 'ARS',
+    documento: soloNumeros_(campos.documento),
+    nombre: textoSeguro_(campos.nombre),
+    numero: soloNumeros_(campos.numero),
+    motivo: textoSeguro_(campos.motivo),
+  };
+}
+
+const CAMPOS_DE_AVISO = {
+  destinatario: 'nombre', cuil: 'documento', cuit: 'documento', 'cuit destino': 'documento', 'cuit origen': 'documento',
+  importe: 'importe', fecha: 'fecha', 'fecha y hora': 'fecha', 'numero de referencia': 'numero', motivo: 'motivo',
+  cbu: 'cuenta', cvu: 'cuenta', 'cbu destino': 'cuenta', 'cvu destino': 'cuenta', 'cbu origen': 'cuenta', 'cvu origen': 'cuenta',
+  'numero cuenta': 'propia',
+};
+
+/**
+ * De la misma transferencia suelen llegar dos avisos: uno con nombre y número, y otro sin
+ * eso. El segundo solo se usa si, pasado un rato, el primero no llegó.
+ */
+function avisosAMovimientos_(avisos, ahora) {
+  const clave = (fecha, monto, persona) => [fecha.slice(0, 10), monto, persona].join('|');
+  const hechos = {};
+  const sinNumero = {};
+  const yaEstan = {};
+  const contar = m => { const k = clave(m.fecha, m.monto, m.persona); hechos[k] = (hechos[k] || 0) + 1; };
+  leerMovimientos_().filter(m => m.id.indexOf('bbva|') === 0).forEach(m => {
+    yaEstan[m.id] = true;
+    contar(m);
+    if (m.id.split('|').length > 2) { const k = clave(m.fecha, m.monto, m.persona); sinNumero[k] = (sinNumero[k] || 0) + 1; }
+  });
+  const armar = (a, id) => ({
+    id: 'bbva|' + id,
+    fecha: a.fecha,
+    origen: 'BBVA',
+    moneda: a.moneda,
+    monto: a.monto,
+    tipo: 'payment',
+    ref: '',
+    detalle: esGenerico_(a.motivo) ? '' : a.motivo,
+    contraparte: a.nombre,
+    operacion: 'money_transfer',
+    detallado: 'si',
+    categoria: '',
+    nota: '',
+    persona: 'cuit ' + a.documento,
+  });
+  const salida = [];
+  avisos.filter(a => a.numero).forEach(a => {
+    const m = armar(a, a.numero);
+    const k = clave(m.fecha, m.monto, m.persona);
+    if (yaEstan[m.id]) return;
+    yaEstan[m.id] = true;
+    // Llegó tarde, y ya se había anotado con el otro aviso.
+    if (sinNumero[k]-- > 0) return;
+    salida.push(m);
+    contar(m);
+  });
+  const vistos = {};
+  avisos.filter(a => !a.numero && ahora - a.llego >= MINUTOS_DE_ESPERA_DE_AVISOS * MINUTO)
+    .sort((a, b) => a.llego - b.llego)
+    .forEach(a => {
+      const k = clave(a.fecha, a.monto, 'cuit ' + a.documento);
+      vistos[k] = (vistos[k] || 0) + 1;
+      if (vistos[k] <= (hechos[k] || 0)) return;
+      const m = armar(a, k + '|' + vistos[k]);
+      salida.push(m);
+      contar(m);
+    });
+  return salida;
+}
+
+/** El texto del mail. Google lo entrega como lista de bytes o en base64. */
+function cuerpoDe_(parte) {
+  const partes = parte.parts || [];
+  const elegida = partes.filter(p => p.mimeType === 'text/html')[0];
+  if (!elegida && partes.length) return partes.map(cuerpoDe_).filter(Boolean)[0] || '';
+  const datos = ((elegida || parte).body || {}).data;
+  if (!datos || !/^text\//.test((elegida || parte).mimeType)) return '';
+  const bytes = typeof datos === 'string' ? Utilities.base64DecodeWebSafe(datos) : datos;
+  return Utilities.newBlob(bytes).getDataAsString('UTF-8');
+}
+
+function celdasDe_(html) {
+  const letras = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', aacute: 'á', eacute: 'é', iacute: 'í', oacute: 'ó', uacute: 'ú', ntilde: 'ñ', uuml: 'ü',
+    Aacute: 'Á', Eacute: 'É', Iacute: 'Í', Oacute: 'Ó', Uacute: 'Ú', Ntilde: 'Ñ', Uuml: 'Ü' };
+  return html.replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '').replace(/<\/?(td|tr|br|div|p)\b[^>]*>/gi, '\u0001').replace(/<[^>]*>/g, '')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&(\w+);/g, (todo, n) => letras[n] || todo)
+    .split('\u0001').map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+
 /* ------------------------------------------------------- Cargar y corregir */
 
 function apiAgregar(datos) {
@@ -1310,6 +1488,7 @@ function leerEstado_() {
   const vacio = {
     cuenta: '', columnas: [], cola: [], tareas: [], aLaVez: INFORMES_A_LA_VEZ, total: 0, huecos: [], hasta: 0,
     ultimaOk: 0, sinDetalle: 0, ultimoPedido: 0, yo: null, saldo: null, saldoFecha: '', error: '', claveMala: false,
+    avisos: { cuando: 0, hasta: 0, error: '' },
   };
   const estado = Object.assign(vacio, comoJson_(propiedades_().getProperty('ESTADO') || '{}'));
   // La primera versión pedía de a un informe.
@@ -1341,6 +1520,7 @@ function estadoPublico_(estado) {
     huecos: estado.huecos.map(h => isoLocal_(h.desde).slice(0, 7)),
     saldo: estado.saldo,
     saldoFecha: estado.saldoFecha,
+    avisos: puedeLeerAvisos_() ? estado.avisos : null,
     planilla: id ? 'https://docs.google.com/spreadsheets/d/' + id : '',
   };
 }

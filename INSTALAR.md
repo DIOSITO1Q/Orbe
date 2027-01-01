@@ -13,6 +13,8 @@ Algunos botones pueden tener un nombre apenas distinto en tu pantalla.
    y tocá el botón de copiar (dos cuadraditos, arriba a la derecha del código).
 3. Volvé al proyecto. Borrá todo lo que haya escrito y pegá.
 4. Arriba, donde dice "Proyecto sin título", poné **Orbe**. Guardá con Ctrl + S.
+5. Seguí los pasos 1 a 3 de [Avisos de BBVA](#avisos-de-bbva-pc), más abajo. Si no
+   usás BBVA, salteá este punto: Orbe anda igual y no te pide permiso para el mail.
 
 ## 2. Activarla y darle permiso (PC)
 
@@ -23,11 +25,12 @@ Algunos botones pueden tener un nombre apenas distinto en tu pantalla.
 4. Tocá **Implementar** y después **Autorizar acceso**. Elegí tu cuenta.
 5. Google avisa que no verificó la app. Es normal: la app es tuya y no pasó por
    su revisión. Tocá **Configuración avanzada** y después **Ir a Orbe**.
-6. Marcá todos los permisos y tocá **Continuar**. Son tres:
+6. Marcá todos los permisos y tocá **Continuar**. Son estos:
    - Planillas: ahí guarda tus movimientos. Google da este permiso para todas
      tus planillas, pero Orbe solo usa la que crea.
    - Conectarse a un servicio externo: es Mercado Pago.
    - Ejecutarse cuando no estás: para actualizarse sola.
+   - Ver tus mails, solo si hiciste el punto 5: para los avisos de BBVA.
 7. Copiá la dirección que aparece, la que termina en `/exec`, y mandátela al
    celular.
 
@@ -61,6 +64,31 @@ Después, en el celular:
 
 Si antes habías agregado Orbe a la pantalla principal, borrá ese ícono viejo.
 
+## Avisos de BBVA (PC)
+
+BBVA no deja conectar cuentas personales a otras apps, pero manda un mail por cada
+transferencia. Orbe puede leer esos mails y anotarlas.
+
+Google da el permiso para ver todo el correo: no tiene uno más chico. Orbe solo busca
+y abre los avisos de transferencias de `avisos@bbva.com.ar`, y no puede mandar ni
+borrar nada.
+
+1. En tu proyecto **Orbe**, tocá la rueda dentada de la izquierda (Configuración del
+   proyecto) y marcá **Mostrar el archivo de manifiesto "appsscript.json" en el editor**.
+2. Volvé al editor (el ícono `< >`) y abrí el archivo **appsscript.json**.
+3. Copiá [este texto](https://github.com/DIOSITO1Q/Orbe/blob/claude/project-thread-ie3hez/listo/appsscript.json),
+   borrá todo lo que haya en ese archivo, pegá y guardá con Ctrl + S.
+4. Abrí el otro archivo, el del código. Arriba, al lado de **Ejecutar**, elegí
+   `actualizacionAutomatica` y tocá **Ejecutar**. Google pide el permiso nuevo: tocá
+   **Revisar permisos**, elegí tu cuenta, **Configuración avanzada**, **Ir a Orbe**,
+   marcá todo y **Continuar**.
+5. Publicá la versión nueva: pasos 3 y 4 de [Actualizar Orbe](#actualizar-orbe-a-una-versión-nueva-pc).
+
+Si es la primera vez que instalás Orbe, alcanza con los pasos 1 a 3.
+
+Lo que BBVA no avisa por mail, como los pagos con tarjeta o la plata que sacás del
+cajero, Orbe no lo ve. Eso se carga a mano con el botón **Cargar**.
+
 ## Si algo falla
 
 - **"No se puede abrir el archivo" en el celular:** suele pasar si hay varias
@@ -69,6 +97,8 @@ Si antes habías agregado Orbe a la pantalla principal, borrá ese ícono viejo.
 - **La aplicación instalada dice "No se abrió":** tocá **Entrar con Google**, elegí
   tu cuenta y volvé a probar. Si sigue igual, falta pegar la última versión del código.
 - **"Mercado Pago rechazó la clave":** copiala de nuevo y cargala en Ajustes.
+- **Ajustes dice que falta el permiso de BBVA:** repetí el paso 4 de
+  [Avisos de BBVA](#avisos-de-bbva-pc) y fijate de marcar todos los permisos.
 
 ## Actualizar Orbe a una versión nueva (PC)
 

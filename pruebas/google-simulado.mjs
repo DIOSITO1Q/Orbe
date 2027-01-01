@@ -142,8 +142,37 @@ export class MercadoPago {
   }
 }
 
+/** Un Gmail de mentira. `mails`: { ms, de, asunto, html } */
+export class Correo {
+  constructor(mails = []) { this.mails = mails; this.abiertos = []; this.fallar = () => null; this.porPagina = 2; }
+  servicio() {
+    const revisar = () => { const e = this.fallar(); if (e) throw new Error(e); };
+    return { Users: { Messages: {
+      list: (quien, { q, pageToken }) => {
+        revisar();
+        const de = q.match(/from:(\S+)/)[1], desde = Number(q.match(/after:(\d+)/)[1]) * 1000;
+        const frases = [...q.matchAll(/subject:"([^"]+)"/g)].map(m => m[1]);
+        const hallados = this.mails.map((m, i) => ({ ...m, id: 'm' + i }))
+          .filter(m => m.de.includes(de) && m.ms >= desde && frases.some(f => m.asunto.toLowerCase().includes(f))).reverse();
+        const n = Number(pageToken || 0);
+        return { messages: hallados.length ? hallados.slice(n, n + this.porPagina).map(m => ({ id: m.id })) : undefined,
+          nextPageToken: n + this.porPagina < hallados.length ? String(n + this.porPagina) : undefined };
+      },
+      get: (quien, id) => {
+        revisar();
+        const m = this.mails[Number(id.slice(1))], bytes = [...Buffer.from(m.html, 'utf8')].map(b => (b > 127 ? b - 256 : b));
+        this.abiertos.push(m.asunto);
+        return { id, internalDate: String(m.ms), payload: {
+          mimeType: 'multipart/mixed', headers: [{ name: 'From', value: m.de }, { name: 'Subject', value: m.asunto }], body: { size: 0 },
+          parts: [{ mimeType: 'multipart/related', body: { size: 0 }, parts: [{ mimeType: 'text/html', body: { data: m.enBase64 ? Buffer.from(m.html).toString('base64url') : bytes } }, { mimeType: 'image/png', body: { attachmentId: 'x' } }] }],
+        } };
+      },
+    } } };
+  }
+}
+
 /** Carga Codigo.gs con los servicios simulados. `reloj.ahora` es la hora que ve la app. */
-export function crearApp(mp, reloj = { ahora: Date.now() }) {
+export function crearApp(mp, reloj = { ahora: Date.now() }, correo = null) {
   const propiedades = {}, libros = {}, disparadores = [];
   const candado = { tryLock: () => true, releaseLock() {} };
   class Fecha extends Date {
@@ -168,8 +197,13 @@ export function crearApp(mp, reloj = { ahora: Date.now() }) {
       deleteTrigger: t => disparadores.splice(disparadores.indexOf(t), 1),
       newTrigger: f => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => disparadores.push({ getHandlerFunction: () => f }) }) }) }),
     },
-    Utilities: { getUuid: randomUUID, sleep: ms => { reloj.ahora += ms; } },
+    Utilities: {
+      getUuid: randomUUID, sleep: ms => { reloj.ahora += ms; },
+      base64DecodeWebSafe: t => [...Buffer.from(t, 'base64url')],
+      newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes).toString('utf8') }),
+    },
   };
+  if (correo) mundo.Gmail = correo.servicio();
   vm.createContext(mundo);
   vm.runInContext(readFileSync(CODIGO, 'utf8'), mundo);
   const llamar = (f, a) => JSON.parse(mundo[f](a === undefined ? undefined : structuredClone(a)));

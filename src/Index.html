@@ -221,6 +221,7 @@
 
   // La página que se instala como aplicación. Solo ella y Google pueden mostrar Orbe adentro.
   var INSTALAR = 'https://diosito1q.github.io';
+  var GUIA = 'https://github.com/DIOSITO1Q/Orbe/blob/claude/project-thread-ie3hez/INSTALAR.md';
   var PERMITIDOS = /^(null|https:\/\/(script\.google\.com|[\w.-]+\.googleusercontent\.com|diosito1q\.github\.io))$/;
   var donde = [].slice.call(location.ancestorOrigins || []);
   var instalada = donde.indexOf(INSTALAR) >= 0;
@@ -763,6 +764,14 @@
         el('button', { 'class': 'boton peligro', style: 'margin-top:4px', al: { click: desconectar } }, 'Desconectar')));
     } else {
       partes.push(formularioClave(e));
+    }
+    if (e.conectado) {
+      partes.push(el('section', { 'class': 'tarjeta' },
+        el('h2', {}, 'BBVA'),
+        el('p', {}, !e.avisos ? 'Orbe puede leer los avisos de transferencias que BBVA te manda por mail. Falta darle el permiso.'
+          : e.avisos.error || (e.avisos.hasta ? 'Leo los avisos de transferencias que te manda por mail. Última vez: ' + haceCuanto(e.avisos.hasta).toLowerCase().replace('al día', 'recién') + '.' : 'Listo para leer los avisos. Tocá "Actualizar ahora".')),
+        el('p', { 'class': 'suave chico', style: 'margin-top:4px' }, 'No abro ningún otro mail. BBVA no avisa por mail lo que pagás con la tarjeta ni lo que sacás del cajero: eso cargalo a mano.'),
+        (!e.avisos || /permiso/.test(e.avisos.error)) && el('a', { 'class': 'boton segundo', href: GUIA + '#avisos-de-bbva-pc', target: '_blank', rel: 'noopener' }, 'Ver cómo se activa')));
     }
     if (!instalada) {
       partes.push(el('section', { 'class': 'tarjeta' },

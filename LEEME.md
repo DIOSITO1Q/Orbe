@@ -1,7 +1,8 @@
 # Orbe
 
-App personal de gastos para el celular. Trae sola los movimientos de Mercado Pago
-y muestra cuánto entró, cuánto se gastó y cuánto quedó cada mes.
+App personal de gastos para el celular. Trae sola los movimientos de Mercado Pago,
+lee los avisos de transferencias de BBVA y muestra cuánto entró, cuánto se gastó y
+cuánto quedó cada mes.
 
 Corre en Google Apps Script, dentro de la cuenta de Google de su dueño. Los
 movimientos se guardan en una planilla privada de esa misma cuenta. No usa
@@ -13,12 +14,12 @@ Para instalarla, seguí [INSTALAR.md](INSTALAR.md).
 
 | Lugar | Para qué |
 |---|---|
-| `src/Codigo.gs` | Conexión con Mercado Pago, planilla y clasificación |
+| `src/Codigo.gs` | Conexión con Mercado Pago, avisos de BBVA, planilla y clasificación |
 | `src/Index.html` | La pantalla |
 | `src/appsscript.json` | Permisos, y acceso solo para el dueño |
-| `listo/Orbe.gs` | Todo junto en un archivo, para copiar y pegar |
+| `listo/` | El código en un solo archivo, y los permisos, para copiar y pegar |
 | `docs/` | El marco con ícono que se instala en el celular. No tiene datos |
-| `pruebas/` | Pruebas con un Google y un Mercado Pago simulados |
+| `pruebas/` | Pruebas con un Google, un Gmail y un Mercado Pago simulados |
 
 ## Probar sin cuentas reales
 
@@ -33,6 +34,17 @@ node herramientas/armar.mjs           # rehace la carpeta listo/
 
 Se carga desde la app, en Ajustes. Queda en las propiedades privadas del usuario
 en Google. No va en este repositorio, que es público, ni en la planilla.
+
+## Los avisos de BBVA
+
+BBVA no ofrece conexión para cuentas personales, pero avisa por mail cada transferencia.
+Con el permiso `gmail.readonly`, Orbe busca solo los avisos de transferencias de
+`avisos@bbva.com.ar` y anota las que van a otra persona o vienen de otra persona. Las que
+van o vienen de una cuenta propia, según el documento, no se anotan: ya figuran del lado
+de Mercado Pago. De cada transferencia suelen llegar dos mails y se cuenta una sola vez.
+
+Los pagos con tarjeta y los retiros del cajero no llegan por mail, así que no los ve. Sin
+el permiso, o si Gmail falla, lo demás sigue andando y Ajustes lo dice.
 
 ## Cómo cuenta la plata
 

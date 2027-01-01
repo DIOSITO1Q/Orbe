@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CLAVE, MercadoPago, crearApp, terminar } from './google-simulado.mjs';
+import { CLAVE, Correo, MercadoPago, crearApp, terminar } from './google-simulado.mjs';
 
 const ar = t => Date.parse(t + '-03:00');
 const AHORA = ar('2026-12-27T19:40:00');
@@ -420,7 +420,7 @@ test('una planilla de la versión anterior se pone al día sin perder lo corregi
   assert.deepEqual([app.uno(-300000).categoria, app.uno(-300000).nota, app.uno(-300000).automatica], ['Préstamos a otros', '', false]);
   assert.equal(app.uno(-5000).categoria, 'Supermercado');
   assert.equal(Movimientos.celdas[0][13], 'persona');
-  assert.equal(app.propiedades.VERSION, '6');
+  assert.equal(app.propiedades.VERSION, '7');
   assert.deepEqual(app.mundo.errores, []);
 });
 
@@ -573,4 +573,91 @@ test('la página se puede mostrar dentro de la aplicación instalada', () => {
   mundo.HtmlService = { XFrameOptionsMode: { ALLOWALL: 'todas' }, createHtmlOutputFromFile: () => pagina };
   mundo.doGet();
   assert.deepEqual(pedido.setXFrameOptionsMode, [['todas']]);
+});
+
+/* Avisos de BBVA, con datos inventados y la misma forma que los de verdad. */
+const BBVA = 'BBVA <avisos@bbva.com.ar>';
+const YO = '20-30111222-9', OTRA = '27-28999888-1';
+const filaDeAviso = c => '<tr>' + c.map(x => `<td class="t"><p>&nbsp;<span>${x}</span></p></td>`).join('') + '</tr>';
+const avisoCompleto = ({ ms, nombre = 'Juana Mu&ntilde;oz', cuil = OTRA, importe, cuando, numero, motivo = 'VARIOS' }) => ({
+  ms, de: BBVA, asunto: 'Realizaste una transferencia',
+  html: `<html><head><style>.a td { color: red }</style></head><body><table class="table-desktop">${filaDeAviso(['Destinatario', 'CUIL'])}${filaDeAviso([nombre, cuil])}${filaDeAviso(['CBU', 'Importe'])}${filaDeAviso(['0000003100011122233344', importe])}`
+    + `${filaDeAviso(['Fecha y hora', 'N&uacute;mero de referencia'])}${filaDeAviso([cuando, numero])}</table><table class="card-style-mobile">`
+    + [['Destinatario', nombre], ['CUIL', cuil], ['Importe', importe], ['Fecha y hora', cuando], ['N&uacute;mero de referencia', numero], ['Motivo', motivo]].map(([a, b]) => filaDeAviso([a]) + filaDeAviso([b])).join('') + '</table></body></html>',
+});
+const avisoCorto = ({ ms, importe, dia, cuit = OTRA, entra }) => ({
+  ms, de: BBVA, asunto: 'Mensajes y Avisos por e-mail - AVISO TRANSFERENCIA INMEDIATA ' + (entra ? 'ACREDITADA' : 'DEBITADA'), enBase64: true,
+  html: '<table>' + [['Fecha', dia], ['N&uacute;mero cuenta', '123-456789/0'], [entra ? 'CBU origen' : 'CVU destino', '0000003100011122233344'], [entra ? 'CUIT origen' : 'CUIT destino', cuit], ['Importe', importe]].map(filaDeAviso).join('') + '</table>',
+});
+const conAvisos = (mails, reloj = { ahora: AHORA }) => {
+  const correo = new Correo(mails);
+  const mp = new MercadoPago({ movimientos: ejemplo() });
+  mp.documento = '30111222';
+  const app = crearApp(mp, reloj, correo);
+  assert.equal(app.llamar('apiGuardarClave', CLAVE).ok, true);
+  terminar(app);
+  return { app, correo, mp };
+};
+const deBbva = app => movs(app).filter(m => m.origen === 'BBVA').sort((a, b) => (a.fecha < b.fecha ? -1 : 1));
+
+test('los avisos de BBVA se anotan una sola vez, sin lo que va a una cuenta propia', () => {
+  const t1 = ar('2026-12-20T16:42:10'), t2 = ar('2026-12-21T10:00:30'), t3 = ar('2026-12-22T09:00:00'), t4 = ar('2026-12-23T12:30:00');
+  const { app, correo } = conAvisos([
+    avisoCorto({ ms: t1 - 5000, importe: 'ARS 640.000,00', dia: '20/12/2026' }),
+    avisoCompleto({ ms: t1, importe: '$ 640.000,00', cuando: '20/12/2026 - 16:42', numero: '7001', motivo: 'Alquiler' }),
+    avisoCompleto({ ms: t2, nombre: 'Yo', cuil: YO, importe: '$ 48.000,00', cuando: '21/12/2026 - 10:00', numero: '7002' }),
+    avisoCorto({ ms: t2 + 9000, importe: 'ARS 48.000,00', dia: '21/12/2026', cuit: YO }),
+    avisoCorto({ ms: t3, importe: 'ARS 1.234,56', dia: '22/12/2026' }),
+    avisoCorto({ ms: t4, importe: 'ARS 30.000,00', dia: '23/12/2026', entra: true }),
+    { ms: t4, de: BBVA, asunto: 'Tu código de seguridad', html: '<p>000000</p>' },
+    { ...avisoCompleto({ ms: t4, importe: '$ 9,00', cuando: '23/12/2026 - 12:00', numero: '9' }), de: '"avisos@bbva.com.ar" <otro@ejemplo.com>' },
+  ]);
+  for (let i = 0; i < 3; i++) { assert.equal(app.llamar('apiActualizar').ok, true); terminar(app); app.reloj.ahora += 4 * 36e5; }
+  assert.deepEqual(deBbva(app).map(m => [m.fecha, m.monto, m.clase, m.titulo]), [
+    ['2026-12-20T16:42:00', -640000, 'gasto', 'Juana Muñoz'],
+    ['2026-12-22T09:00:00', -1234.56, 'gasto', 'Juana Muñoz'],
+    ['2026-12-23T12:30:00', 30000, 'ingreso', 'Juana Muñoz'],
+  ]);
+  assert.equal(correo.abiertos.some(a => /seguridad/.test(a)), false, 'no abre otros mails');
+  const e = app.llamar('apiDatos').datos.estado;
+  assert.equal(e.avisos.error, '');
+  assert.ok(e.avisos.hasta > 0);
+});
+
+test('un aviso de BBVA que llega tarde no repite la transferencia', () => {
+  const t = ar('2026-12-27T19:38:00'), reloj = { ahora: AHORA };
+  const { app, correo } = conAvisos([avisoCorto({ ms: t, importe: 'ARS 5.000,00', dia: '27/12/2026' })], reloj);
+  app.llamar('apiActualizar');
+  assert.equal(deBbva(app).length, 0, 'espera al aviso con el nombre');
+  reloj.ahora += 20 * 6e4;
+  app.llamar('apiActualizar');
+  assert.equal(deBbva(app).length, 1);
+  correo.mails.push(avisoCompleto({ ms: reloj.ahora - 1000, importe: '$ 5.000,00', cuando: '27/12/2026 - 19:38', numero: '7005' }));
+  app.llamar('apiActualizar');
+  assert.equal(deBbva(app).length, 1);
+  // Otra igual el mismo día sí cuenta.
+  correo.mails.push(avisoCompleto({ ms: reloj.ahora - 500, importe: '$ 5.000,00', cuando: '27/12/2026 - 19:59', numero: '7006' }));
+  app.llamar('apiActualizar');
+  app.llamar('apiActualizar');
+  assert.equal(deBbva(app).length, 2);
+});
+
+test('si no puede leer el mail avisa, y Mercado Pago sigue andando', () => {
+  const { app, correo, mp } = conAvisos([avisoCompleto({ ms: AHORA - 36e5, importe: '$ 7.000,00', cuando: '27/12/2026 - 18:40', numero: '7010' })]);
+  correo.fallar = () => 'Request had insufficient authentication scopes.';
+  mp.movimientos.push({ ms: AHORA - 6e5, id: 99100, tipo: 'payment', monto: -321, pago: { description: 'Kiosco', operation_type: 'regular_payment' } });
+  app.reloj.ahora += 4 * 36e5;
+  const r = app.llamar('apiActualizar');
+  assert.equal(r.ok, true);
+  assert.match(r.datos.avisos.error, /permiso/);
+  assert.equal(terminar(app).error, '');
+  assert.ok(movs(app).some(m => m.monto === -321));
+  assert.equal(deBbva(app).length, 0);
+  correo.fallar = () => null;
+  app.reloj.ahora += 4 * 36e5;
+  app.mundo.actualizacionAutomatica();
+  assert.equal(deBbva(app).length, 1, 'lo lee solo cuando vuelve el permiso');
+  // Sin el servicio agregado, la app anda igual y dice que falta.
+  const sin = conectada(new MercadoPago({ movimientos: ejemplo() }));
+  assert.equal(sin.llamar('apiActualizar').datos.avisos, null);
 });
