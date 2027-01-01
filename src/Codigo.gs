@@ -27,7 +27,7 @@ const LOTE_DETALLES = 20;
 const INFORMES_A_LA_VEZ = 4;
 const MINUTOS_ENTRE_REVISIONES = 10;
 const RENGLONES_DE_REGISTRO = 300;
-const VERSION = '5';
+const VERSION = '6';
 
 const COLUMNAS = ['id', 'fecha', 'origen', 'moneda', 'monto', 'tipo', 'ref',
   'detalle', 'contraparte', 'operacion', 'detallado', 'categoria', 'nota', 'persona'];
@@ -60,6 +60,7 @@ const PRESTAMO_MULTIPLO = 100000;
 const SE_COMPARTE = ['Supermercado', 'Comida y salidas', 'Transporte', 'Compras'];
 const COMPRA_MINIMA_PARA_COMPARTIR = 8000;
 const PARTE_MAXIMA = 100000;
+const EMPRESA = /\b(s\.? ?a\.?( ?s\.?)?|s\.? ?r\.? ?l\.?|ltda?|llc|inc|sucursal|cooperativa|banco)(?![a-z0-9])/;
 // Desde este monto, si una transferencia no se puede explicar sola, la app pregunta qué fue.
 const PREGUNTAR_DESDE = 100000;
 // Lo que mandás a otra cuenta tuya puede volver sin nombre: hasta cuándo lo espero.
@@ -687,8 +688,7 @@ function fechaMs_(texto) {
 function completarDetalles_(estado) {
   const hoja = hoja_('Movimientos', COLUMNAS);
   const filas = leerMovimientos_();
-  const pendientes = [];
-  filas.forEach((m, i) => { if (!m.detallado) pendientes.push(i); });
+  const pendientes = sinNombre_(filas);
   const lote = pendientes.slice(0, LOTE_DETALLES);
   estado.sinDetalle = pendientes.length - lote.length;
   if (!lote.length) return;
@@ -717,7 +717,11 @@ function completarDetalles_(estado) {
         anotar_('Un depósito vino sin nombre. Datos que trae: ' + camposCon_(pago).join(', '));
       }
     }
-    filas[i].detallado = 'si';
+    if (esApartado_(filas[i])) {
+      anotar_('Un pago sigue apartado, sin confirmar. En Mercado Pago figura: '
+        + (pago ? [pago.status, pago.status_detail].filter(Boolean).join(', ') : 'error ' + codigo));
+    }
+    filas[i].detallado = esApartado_(filas[i]) ? 'visto' : 'si';
   });
 
   const desde = lote[0];
@@ -726,6 +730,12 @@ function completarDetalles_(estado) {
     hoja.getRange(desde + 2, COLUMNAS.indexOf(campos[0]) + 1, tocadas.length, campos.length)
       .setValues(tocadas.map(m => campos.map(c => m[c])));
   });
+}
+
+/** Los que falta consultar: los pagos nuevos y lo que quedó apartado sin confirmarse. */
+function sinNombre_(filas) {
+  const abiertos = new Set(apartadosAbiertos_(filas).map(a => a.i));
+  return filas.map((m, i) => i).filter(i => !filas[i].detallado || (abiertos.has(i) && filas[i].detallado !== 'visto'));
 }
 
 function detalleDePago_(pago, m, yo) {
@@ -784,8 +794,9 @@ function camposCon_(objeto, camino) {
 
 /** Prepara la lista completa: hay cosas que solo se entienden mirando varios movimientos juntos. */
 function mostrarTodos_(filas, reglas) {
-  const conNombre = ponerNombres_(filas);
+  const conNombre = seguirElegido_(ponerNombres_(filas));
   const vistas = conNombre.map(m => paraMostrar_(m, reglas));
+  contarAbiertos_(filas, vistas, reglas);
   cruzarReembolsos_(filas, vistas);
   aprenderDeLoCorregido_(filas, vistas);
   cruzarVueltas_(filas, vistas);
@@ -793,9 +804,63 @@ function mostrarTodos_(filas, reglas) {
   repartirPrestamos_(conNombre, vistas);
   vistas.forEach((v, i) => {
     v.dudosa = v.automatica && !v.fijo && !v.reserva && !v.rubro && v.moneda === 'ARS' && Math.abs(v.monto) >= PREGUNTAR_DESDE
-      && (filas[i].tipo === 'payout' || /^(money_transfer|account_fund)$/.test(filas[i].operacion));
+      && ((v.sinConfirmar && !v.conNombre) || filas[i].tipo === 'payout' || /^(money_transfer|account_fund)$/.test(filas[i].operacion));
   });
   return vistas;
+}
+
+function esApartado_(m) {
+  return /^(reserve|restriction)/.test(m.tipo);
+}
+
+/**
+ * Antes de cada pago, Mercado Pago aparta la plata, después la suelta y recién ahí anota el
+ * pago. Cuando solo hizo lo primero, la plata ya salió del saldo y no figura en otro lado.
+ */
+function apartadosAbiertos_(filas) {
+  const porPago = {};
+  const cerrados = new Set();
+  filas.forEach((m, i) => {
+    if (!m.ref) return;
+    if (m.tipo === 'reserve_for_payment') (porPago[m.ref] = porPago[m.ref] || []).push(i);
+    else if (!esApartado_(m)) cerrados.add(m.ref);
+  });
+  return Object.keys(porPago).filter(ref => !cerrados.has(ref)).map(ref => {
+    const salidas = porPago[ref].filter(i => filas[i].monto < 0).sort((a, b) => (filas[a].fecha < filas[b].fecha ? 1 : -1));
+    return { i: salidas[0], monto: redondear_(porPago[ref].reduce((suma, i) => suma + filas[i].monto, 0)) };
+  }).filter(a => a.monto < 0);
+}
+
+/** Lo apartado que no se confirmó es un gasto, hasta que llegue el pago o la plata vuelva. */
+function contarAbiertos_(filas, vistas, reglas) {
+  apartadosAbiertos_(filas).forEach(a => {
+    const m = Object.assign({}, filas[a.i], { tipo: 'payment', monto: a.monto, operacion: filas[a.i].operacion || 'regular_payment' });
+    if (!tituloPropio_(m)) {
+      // Una suscripción cobra siempre lo mismo: si ese monto tiene un solo dueño, es ese.
+      const iguales = vistas.filter((v, i) => filas[i].tipo === 'payment' && v.conNombre && v.monto === a.monto
+        && v.moneda === m.moneda && !esTransferencia_(filas[i]));
+      if (iguales.length && iguales.every(v => v.titulo === iguales[0].titulo)) {
+        m.contraparte = iguales[0].titulo;
+        if (!m.categoria) m.categoria = iguales[0].automatica ? '' : iguales[0].categoria;
+      }
+    }
+    const v = paraMostrar_(m, reglas);
+    Object.assign(vistas[a.i], v, { sinConfirmar: true, titulo: v.conNombre ? v.titulo : 'Pago sin confirmar' });
+  });
+}
+
+/** Si ya se dijo qué era un pago sin confirmar, vale también cuando se confirma. */
+function seguirElegido_(filas) {
+  const elegido = {};
+  filas.forEach(m => { if (m.ref && m.categoria && m.tipo === 'reserve_for_payment') elegido[m.ref] = m; });
+  return filas.map(m => {
+    const e = !m.categoria && m.tipo === 'payment' && elegido[m.ref];
+    return e ? Object.assign({}, m, { categoria: e.categoria, nota: m.nota || e.nota }) : m;
+  });
+}
+
+function esTransferencia_(m) {
+  return m.tipo === 'payout' || m.operacion === 'money_transfer';
 }
 
 /** Si un comercio devuelve la plata, baja el mismo rubro de esa compra. */
@@ -896,8 +961,8 @@ function paraMostrar_(m, reglas) {
   if (/^(refund|mediation|dispute|chargeback)/.test(m.tipo)) base = m.monto > 0 ? 'gasto' : 'ingreso';
   if (/^(tax_|fee|shipping)/.test(m.tipo)) base = 'gasto';
 
-  // Mercado Pago aparta la plata un momento antes de cada pago: nunca es un gasto.
-  const apartado = /^(reserve|restriction)/.test(m.tipo);
+  // Mercado Pago aparta la plata un momento antes de cada pago. Lo que cuenta es el pago.
+  const apartado = esApartado_(m);
   const regla = reglaPara_(titulo, m.monto, reglas);
   let categoria = m.categoria || regla || '';
   let nota = m.nota;
@@ -952,41 +1017,49 @@ function claseDe_(categoria, base, monto) {
 }
 
 function pareceUnPrestamo_(m, base) {
-  return base === 'gasto' && m.moneda === 'ARS' && (m.operacion === 'money_transfer' || m.tipo === 'payout')
+  return base === 'gasto' && m.moneda === 'ARS' && esTransferencia_(m)
     && -m.monto >= PRESTAMO_MINIMO && -m.monto % PRESTAMO_MULTIPLO === 0;
 }
 
 /**
  * Cuando pagás algo entre varios y te transfieren su parte, eso no es un ingreso:
- * baja lo que gastaste. Lo reconozco porque llega cerca de la compra y es el mismo
+ * baja lo que gastaste. Lo reconozco porque llega cerca del pago y es el mismo
  * monto o una parte. Lo que se eligió a mano manda siempre.
  */
 function cruzarDevoluciones_(filas, vistas) {
   const compras = [];
   vistas.forEach((v, i) => {
-    if (v.clase === 'gasto' && v.monto < 0 && filas[i].tipo === 'payment' && /^(regular|recurring|pos)_payment$/.test(filas[i].operacion)) {
-      compras.push({ v: v, ms: fechaMs_(v.fecha), total: -v.monto, resto: -v.monto, abierta: false });
-    }
+    if (v.clase !== 'gasto' || !(v.monto < 0)) return;
+    // Muchos lugares se pagan por transferencia: también vale, pero con menos tiempo.
+    const transferencia = esTransferencia_(filas[i]);
+    if (!transferencia && !v.sinConfirmar && !(filas[i].tipo === 'payment' && /^(regular|recurring|pos)_payment$/.test(filas[i].operacion))) return;
+    compras.push({ v: v, ms: fechaMs_(v.fecha), total: -v.monto, resto: -v.monto, partes: [], transferencia: transferencia, espera: transferencia ? 3 * HORA : 3 * DIA,
+      seComparte: SE_COMPARTE.indexOf(v.categoria) >= 0 || (transferencia && v.categoria === 'Transferencias') });
   });
   vistas
     .map((v, i) => ({ v: v, m: filas[i], ms: fechaMs_(v.fecha), monto: v.monto }))
     .filter(d => d.monto > 0 && (d.v.categoria === ME_DEVOLVIERON
-      || (d.v.automatica && d.v.clase === 'ingreso' && d.m.operacion === 'money_transfer' && d.v.conNombre)))
+      || (d.v.automatica && d.v.clase === 'ingreso' && d.m.operacion === 'money_transfer' && d.v.conNombre && !EMPRESA.test(normalizar_(d.v.titulo)))))
     .sort((a, b) => a.ms - b.ms)
     .forEach(d => {
       const elegida = d.v.categoria === ME_DEVOLVIERON;
-      const cerca = compras.filter(c => c.v.moneda === d.v.moneda && c.resto >= d.monto * 0.98
-        && d.ms - c.ms >= -20 * MINUTO && d.ms - c.ms <= 3 * DIA);
-      const igual = cerca.filter(c => Math.abs(c.total - d.monto) <= d.monto * 0.02)
-        .sort((a, b) => Math.abs(d.ms - a.ms) - Math.abs(d.ms - b.ms))[0];
-      const parte = cerca.filter(c => SE_COMPARTE.indexOf(c.v.categoria) >= 0 && (elegida
-        || (c.total >= COMPRA_MINIMA_PARA_COMPARTIR && d.monto < PARTE_MAXIMA && d.monto <= c.total * 0.6
-          // El primero que devuelve lo hace enseguida; los demás pueden tardar.
-          && d.ms - c.ms <= (c.abierta ? DIA : 3 * HORA) && (c.abierta || d.monto >= c.total * 0.05))))
-        .sort((a, b) => b.total - a.total)[0];
-      const compra = igual || parte;
-      if (!compra) return;
-      compra.abierta = true;
+      const cerca = compras.map(c => ({ c: c, pasaron: d.ms - c.ms }))
+        .filter(x => x.c.v.moneda === d.v.moneda && x.c.resto >= d.monto * 0.98 && x.pasaron >= -20 * MINUTO && x.pasaron <= 5 * DIA);
+      const igual = cerca.filter(x => x.pasaron <= (elegida ? 3 * DIA : x.c.espera) && Math.abs(x.c.total - d.monto) <= d.monto * 0.02)
+        .sort((a, b) => Math.abs(a.pasaron) - Math.abs(b.pasaron))[0];
+      const parte = cerca.filter(x => {
+        const c = x.c;
+        if (!c.seComparte) return false;
+        if (elegida) return x.pasaron <= 3 * DIA;
+        if (c.total < COMPRA_MINIMA_PARA_COMPARTIR || d.monto >= PARTE_MAXIMA || d.monto > c.total * 0.6) return false;
+        // El primero que devuelve lo hace enseguida y los demás pueden tardar, sobre todo si es lo mismo que puso otro.
+        if (!c.partes.length) return x.pasaron <= 3 * HORA && d.monto >= c.total * 0.05;
+        return x.pasaron <= DIA || c.partes.some(p => Math.abs(p - d.monto) <= 1);
+      }).sort((a, b) => a.c.transferencia - b.c.transferencia || (b.pasaron <= 3 * HORA) - (a.pasaron <= 3 * HORA) || b.c.total - a.c.total)[0];
+      const elegido = igual || parte;
+      if (!elegido) return;
+      const compra = elegido.c;
+      compra.partes.push(d.monto);
       compra.resto -= d.monto;
       compra.v.devuelto = redondear_((compra.v.devuelto || 0) + d.monto);
       Object.assign(d.v, { clase: 'gasto', categoria: ME_DEVOLVIERON, rubro: compra.v.categoria, compra: compra.v.titulo });
@@ -1002,7 +1075,7 @@ function categoriaAutomatica_(m, clase, titulo) {
   }
   if (/^(tax_|fee)/.test(m.tipo)) return 'Impuestos y comisiones';
   if (m.tipo === 'credit_payment') return 'Cuotas de créditos';
-  if (m.tipo === 'payout' || m.operacion === 'money_transfer') return 'Transferencias';
+  if (esTransferencia_(m)) return 'Transferencias';
   const texto = normalizar_([titulo, m.detalle].join(' ')).replace(/[^a-z0-9]+/g, ' ');
   for (const [categoria, patron] of PALABRAS) if (patron.test(texto)) return categoria;
   if (m.operacion === 'recurring_payment') return 'Suscripciones';
@@ -1217,7 +1290,7 @@ function ponerAlDia_() {
     hoja.getRange(2, COLUMNAS.indexOf('detallado') + 1, filas.length, 1).setValues(filas.map(m => [m.detallado]));
   }
   const estado = leerEstado_();
-  estado.sinDetalle = filas.filter(m => !m.detallado).length;
+  estado.sinDetalle = sinNombre_(filas).length;
   guardarEstado_(estado);
   propiedades_().setProperty('VERSION', VERSION);
   anotar_('Planilla al día con la versión ' + VERSION);

@@ -362,7 +362,7 @@
   }
 
   function comparar(ahora, antes, conQue) {
-    if (!(antes > 0)) return null;
+    if (!(antes > 0) || !(ahora > 0)) return null;
     var p = Math.round((ahora - antes) / antes * 100);
     if (Math.abs(p) > 999) return null;
     if (p === 0) return 'Igual que ' + conQue;
@@ -617,7 +617,9 @@
     var c = datos.categorias, entra = m.monto > 0;
     var iguales = !m.conNombre ? 0 : dudas.filter(function (o) { return o.titulo === m.titulo && (o.monto > 0) === entra; }).length - 1;
     var todas = el('input', { type: 'checkbox' });
-    var opciones = entra
+    var opciones = m.sinConfirmar
+      ? [['Una factura', 'Servicios y casa'], ['Una compra', 'Compras'], ['Una salida', 'Comida y salidas'], ['Otro gasto', 'Otros gastos']]
+      : entra
       ? [['Mi sueldo', 'Sueldo'], ['Me devolvieron un préstamo', c.prestamo[0]], ['Era plata mía', ENTRE_CUENTAS], ['Otro ingreso', 'Transferencias recibidas']]
       : [['Un gasto', 'Transferencias'], ['Un préstamo', c.prestamo[0]], ['Me la pasé a otra cuenta', ENTRE_CUENTAS]];
     var botones = opciones.map(function (o) {
@@ -699,9 +701,12 @@
 
   function sinAcentos(t) { return t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
 
+  // "Devolución de Uber", pero "devolución de una transferencia enviada".
+  function deQue(nombre) { return /^Transferencia /.test(nombre) ? 'una ' + nombre.charAt(0).toLowerCase() + nombre.slice(1) : nombre; }
+
   function filaMovimiento(m, dia) {
-    var partes = [m.ganancia > 0 && 'Ganaste ' + plata(m.ganancia, m.moneda), dia, m.devuelto && 'Te devolvieron ' + plata(m.devuelto, m.moneda),
-      m.compra ? 'Devolución de ' + m.compra : !dia && m.categoria, m.origen !== 'Mercado Pago' && m.origen, m.nota];
+    var partes = [m.sinConfirmar && m.conNombre && 'Sin confirmar', m.ganancia > 0 && 'Ganaste ' + plata(m.ganancia, m.moneda), dia, m.devuelto && 'Te devolvieron ' + plata(m.devuelto, m.moneda),
+      m.compra ? 'Devolución de ' + deQue(m.compra) : !dia && m.categoria, m.origen !== 'Mercado Pago' && m.origen, m.nota];
     return el('button', { 'class': 'mov' + (m.clase === 'interno' || m.clase === 'prestamo' ? ' interno' : ''), al: { click: function () { abrirMovimiento(m); } } },
       el('span', { 'class': 'que' }, el('b', {}, m.titulo), el('small', {}, partes.filter(Boolean).join(' · '))),
       el('span', { 'class': 'cuanto num' }, (m.monto > 0 ? '+' : '') + plata(m.monto, m.moneda)));
@@ -831,9 +836,10 @@
   }
 
   function explicar(m) {
+    if (m.sinConfirmar) return 'Mercado Pago ya descontó esta plata de tu saldo, pero todavía no confirmó el pago. Si lo confirma o la devuelve, se corrige solo.';
     if (m.reserva) return 'Es plata tuya que movés con tu reserva. No se cuenta como gasto ni como ingreso.';
     if (m.aprendida) return 'Le puse "' + m.categoria + '" porque así marcaste otros depósitos parecidos.';
-    if (m.compra) return 'Lo tomé como la devolución de ' + m.compra + ', así que baja ese gasto. Si no fue eso, cambiá la categoría.';
+    if (m.compra) return 'Lo tomé como la devolución de ' + deQue(m.compra) + ', así que baja ese gasto. Si no fue eso, cambiá la categoría.';
     if (m.devuelto) return 'Te devolvieron ' + plata(m.devuelto, m.moneda) + '. Te terminó costando ' + plata(costo(m), m.moneda) + '.';
     if (m.volvio) return 'Lo tomé como plata tuya que volvió, porque un poco antes habías mandado esa plata a otra cuenta tuya. Si no fue eso, cambiá la categoría.';
     if (m.sinOrigen) return 'No encontré un préstamo anterior, así que no lo cuento como ganancia.';

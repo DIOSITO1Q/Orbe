@@ -52,7 +52,9 @@ en Google. No va en este repositorio, que es público, ni en la planilla.
   Resumen, para contestar con un toque.
 - Lo que se elige a mano siempre manda sobre lo automático.
 - Pesos y dólares van por separado, sin convertir.
-- El dinero apartado por Mercado Pago no cuenta hasta que se cobra.
+- Antes de cada pago Mercado Pago aparta la plata, la suelta y anota el pago: cuenta una
+  sola vez. Si la apartó y nunca anotó el pago, esa plata ya salió del saldo: aparece como
+  gasto sin confirmar y se corrige solo cuando el pago se confirma o la plata vuelve.
 
 ## La aplicación del celular
 
